@@ -12,6 +12,7 @@ from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.categories import router as categories_router
 from app.api.v1.departments import router as departments_router
+from app.api.v1.grievances import router as grievances_router
 from app.config import settings
 from app.core.security import Argon2ConcurrencyExceededError
 
@@ -36,7 +37,7 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
 
@@ -57,6 +58,7 @@ app.include_router(auth_router)
 app.include_router(admin_users_router)
 app.include_router(categories_router)
 app.include_router(departments_router)
+app.include_router(grievances_router)
 
 
 @app.get("/health", tags=["health"])
