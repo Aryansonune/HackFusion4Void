@@ -27,3 +27,8 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
 
 - Every automated action is recorded in an immutable audit log under actor `AI_SYSTEM`.
 - All notifications in this system are **simulated only**; no real emails, SMS, WhatsApp messages, or government dispatches are ever triggered.
+
+## 4. Phase 3 Increment 1 Authentication & Abuse Protection Controls
+
+- **Admin Password Minimum:** Initial Admin bootstrap (`app.cli.bootstrap_admin`), Admin creation (`POST /api/v1/admin/users`), and Admin password rotation (`POST /api/v1/auth/change-password`) enforce a **12-character minimum** (128-character maximum). Standard Citizen/Officer passwords require 8–128 characters. Promoting existing accounts to `ADMIN` via `PATCH /api/v1/admin/users/{user_id}` is blocked until forced password rotation is implemented.
+- **Single-Process Abuse Protection:** `/api/v1/auth/login` (enforcing both an aggregate per-IP limit and a targeted per-IP + normalized-email limit) and `/api/v1/auth/register` (keyed by client IP) apply bounded in-memory sliding-window rate limiters alongside a `threading.BoundedSemaphore` capping concurrent Argon2 hashing/verification slots. This protects a single backend process and **is not a distributed production rate limiter**. `X-Forwarded-For` is ignored unless the direct peer matches configured `trusted_proxy_ips`.

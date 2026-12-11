@@ -1,22 +1,58 @@
-"""Minimal FastAPI entry point for Phase 1 health verification."""
+"""FastAPI application entry point with health check and Phase 3 Increment 1 auth routers."""
 
-from fastapi import FastAPI
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from app.api.deps import dispose_cached_engines
+from app.api.v1.admin_users import router as admin_users_router
+from app.api.v1.auth import router as auth_router
 from app.config import settings
+from app.core.security import Argon2ConcurrencyExceededError
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Dispose lazily created database engines cleanly on shutdown."""
+    try:
+        yield
+    finally:
+        dispose_cached_engines()
+
 
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=False,
-    allow_methods=["GET", "OPTIONS"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.exception_handler(Argon2ConcurrencyExceededError)
+def handle_argon2_saturation(
+    _request: Request,
+    exc: Argon2ConcurrencyExceededError,
+) -> JSONResponse:
+    """Return HTTP 429 cleanly when concurrent Argon2 hashing capacity is saturated."""
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        content={"detail": str(exc)},
+        headers={"Retry-After": "1"},
+    )
+
+
+app.include_router(auth_router)
+app.include_router(admin_users_router)
 
 
 @app.get("/health", tags=["health"])
