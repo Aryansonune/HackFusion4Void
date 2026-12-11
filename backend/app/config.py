@@ -1,4 +1,4 @@
-"""Application configuration for Phase 1 foundation."""
+"""Application configuration for Phase 1 & Phase 2 foundation."""
 
 from pathlib import Path
 
@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     app_name: str = "Intelligent Grievance Redressal System"
     app_env: str = "development"
     cors_origins: list[str] = ["http://localhost:5173"]
+    database_url: str | None = None
+    dataset_dir: Path = ROOT_DIR / "data" / "synthetic"
 
     model_config = SettingsConfigDict(
         env_file=ROOT_DIR / ".env",
