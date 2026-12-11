@@ -12,6 +12,10 @@ from sqlalchemy.orm import Session
 
 from app.db.types import utc_now
 from app.models.grievance import Grievance, GrievanceStatus
+from app.models.grievance_status_history import (
+    GrievanceStatusHistory,
+    HistoryActorType,
+)
 from app.models.user import User
 from app.schemas.grievance import GrievanceCreateRequest
 from app.services.category_policy import CategoryNotFoundError, get_category_policy
@@ -190,6 +194,27 @@ def submit_grievance(
 
     db.add(grievance)
     try:
+        db.flush()
+        initial_summary = (
+            "Grievance submitted and routed for human review."
+            if initial_status == GrievanceStatus.UNDER_HUMAN_REVIEW
+            else "Grievance submitted and confirmed by citizen."
+        )
+        db.add(
+            GrievanceStatusHistory(
+                grievance_id=grievance.grievance_id,
+                from_status=None,
+                to_status=initial_status.value,
+                actor_type=HistoryActorType.CITIZEN.value,
+                actor_user_id=citizen.user_id,
+                citizen_summary=initial_summary,
+                internal_note=None,
+                outcome_summary=None,
+                outcome_actor=None,
+                outcome_at=None,
+                created_at=submitted_at,
+            )
+        )
         db.commit()
     except IntegrityError as exc:
         db.rollback()

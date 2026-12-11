@@ -17,6 +17,15 @@ from app.core.security import (
 )
 from app.db.types import utc_now
 from app.models.department import DepartmentDirectory
+from app.models.grievance import Grievance, GrievanceStatus
+from app.models.grievance_assignment import (
+    AssignmentEndedReason,
+    GrievanceAssignment,
+)
+from app.models.grievance_status_history import (
+    GrievanceStatusHistory,
+    HistoryActorType,
+)
 from app.models.user import User, UserRole
 from app.schemas.auth import (
     AdminCreateUserRequest,
@@ -337,15 +346,29 @@ def admin_update_user(
         if db.in_transaction() and not db.new and not db.dirty and not db.deleted:
             db.rollback()
 
-        # Lock all active ADMIN rows and the target row together in deterministic PK order
-        # to eliminate cross-admin deadlocks and serialize last-active-admin checks.
+        # Peek target role to avoid locking all active ADMIN rows when updating OFFICER/CITIZEN accounts.
+        # Non-ADMIN accounts cannot be promoted to ADMIN via PATCH, so role cannot escalate concurrently.
+        target_role_peek = db.scalar(
+            select(User.role).where(User.user_id == target_user_id)
+        )
+        if db.in_transaction() and not db.new and not db.dirty and not db.deleted:
+            db.rollback()
+
+        if target_role_peek == UserRole.ADMIN.value:
+            user_lock_predicate = (
+                (User.user_id == acting_admin_id)
+                | (User.user_id == target_user_id)
+                | ((User.role == UserRole.ADMIN.value) & (User.is_active.is_(True)))
+            )
+        else:
+            user_lock_predicate = User.user_id.in_(
+                sorted({acting_admin_id, target_user_id})
+            )
+
         locked_users = list(
             db.scalars(
                 select(User)
-                .where(
-                    (User.user_id == target_user_id)
-                    | ((User.role == UserRole.ADMIN.value) & (User.is_active.is_(True)))
-                )
+                .where(user_lock_predicate)
                 .order_by(User.user_id.asc())
                 .with_for_update()
                 .execution_options(populate_existing=True)
@@ -449,6 +472,104 @@ def admin_update_user(
             or next_clearance != target.can_handle_sensitive
             or next_active != target.is_active
         )
+
+        # Atomic officer lifecycle revocation hook following global lock order:
+        # users (already locked above) -> grievances -> grievance_assignments.
+        if target.role == UserRole.OFFICER.value:
+            full_revocation = (
+                (not next_active)
+                or (next_role != UserRole.OFFICER)
+                or (next_department_id != target.department_id)
+            )
+            clearance_revoked = bool(target.can_handle_sensitive) and (not next_clearance)
+            if full_revocation or clearance_revoked:
+                candidate_gids = list(
+                    db.scalars(
+                        select(GrievanceAssignment.grievance_id)
+                        .where(
+                            GrievanceAssignment.officer_user_id == target.user_id,
+                            GrievanceAssignment.is_active.is_(True),
+                        )
+                        .distinct()
+                    ).all()
+                )
+                if candidate_gids:
+                    locked_grievances = {
+                        g.grievance_id: g
+                        for g in db.scalars(
+                            select(Grievance)
+                            .where(Grievance.grievance_id.in_(candidate_gids))
+                            .order_by(Grievance.grievance_id.asc())
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        ).all()
+                    }
+                    locked_assignments = list(
+                        db.scalars(
+                            select(GrievanceAssignment)
+                            .where(
+                                GrievanceAssignment.grievance_id.in_(candidate_gids),
+                                GrievanceAssignment.officer_user_id == target.user_id,
+                                GrievanceAssignment.is_active.is_(True),
+                            )
+                            .order_by(GrievanceAssignment.assignment_id.asc())
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        ).all()
+                    )
+                    if not next_active:
+                        revocation_reason = AssignmentEndedReason.OFFICER_DEACTIVATED.value
+                    elif next_role != UserRole.OFFICER:
+                        revocation_reason = AssignmentEndedReason.OFFICER_DEMOTED.value
+                    elif next_department_id != target.department_id:
+                        revocation_reason = AssignmentEndedReason.OFFICER_DEPT_CHANGED.value
+                    else:
+                        revocation_reason = AssignmentEndedReason.CLEARANCE_REVOKED.value
+
+                    revoked_at = utc_now()
+                    for assignment in locked_assignments:
+                        grievance = locked_grievances.get(assignment.grievance_id)
+                        if grievance is None:
+                            continue
+                        is_protected = bool(
+                            grievance.policy_sensitive or grievance.policy_identity_hiding
+                        )
+                        if not (full_revocation or (clearance_revoked and is_protected)):
+                            continue
+
+                        assignment.is_active = False
+                        assignment.ended_at = revoked_at
+                        assignment.ended_by_user_id = acting_admin_id
+                        assignment.ended_reason = revocation_reason
+
+                        if grievance.status in (
+                            GrievanceStatus.ASSIGNED.value,
+                            GrievanceStatus.IN_PROGRESS.value,
+                        ):
+                            previous_status = grievance.status
+                            grievance.status = GrievanceStatus.UNDER_HUMAN_REVIEW.value
+                            grievance.updated_at = revoked_at
+                            db.add(
+                                GrievanceStatusHistory(
+                                    grievance_id=grievance.grievance_id,
+                                    from_status=previous_status,
+                                    to_status=GrievanceStatus.UNDER_HUMAN_REVIEW.value,
+                                    actor_type=HistoryActorType.ADMIN.value,
+                                    actor_user_id=acting_admin_id,
+                                    citizen_summary=(
+                                        "Your grievance has been returned for supervisor review "
+                                        "and officer reassignment."
+                                    ),
+                                    internal_note=(
+                                        f"Officer assignment terminated automatically due to "
+                                        f"{revocation_reason.lower()}."
+                                    ),
+                                    outcome_summary=None,
+                                    outcome_actor=None,
+                                    outcome_at=None,
+                                    created_at=revoked_at,
+                                )
+                            )
 
         target.full_name = next_full_name
         target.role = next_role.value

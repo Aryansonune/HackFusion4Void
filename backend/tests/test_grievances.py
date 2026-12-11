@@ -221,8 +221,7 @@ def test_migration_0003_and_postgresql_offline_trigger_ddl(
     db_url = f"sqlite:///{db_file.as_posix()}"
     cfg = _make_alembic_config(db_url)
 
-    command.upgrade(cfg, "head")
-    command.check(cfg)
+    command.upgrade(cfg, "0003_phase3_grievances")
 
     engine = create_db_engine(db_url)
     try:

@@ -11,10 +11,21 @@ from app.schemas.grievance import (
     GrievanceCreateRequest,
     GrievanceListResponse,
 )
+from app.schemas.lifecycle import (
+    CitizenConfirmResolutionRequest,
+    CitizenDisputeRequest,
+    CitizenHistoryListResponse,
+    to_citizen_history_entry,
+)
 from app.services.grievance_service import (
     get_citizen_grievance,
     list_citizen_grievances,
     submit_grievance,
+)
+from app.services.lifecycle_service import (
+    citizen_confirm_resolution,
+    citizen_dispute_grievance,
+    get_citizen_grievance_history,
 )
 
 router = APIRouter(prefix="/api/v1/grievances", tags=["grievances"])
@@ -89,5 +100,58 @@ def get_citizen_grievance_endpoint(
         db,
         citizen_user_id=current_citizen.user_id,
         grievance_id=grievance_id,
+    )
+    return GrievanceCitizenResponse.model_validate(grievance)
+
+
+@router.get("/{grievance_id}/history", response_model=CitizenHistoryListResponse)
+def get_citizen_grievance_history_endpoint(
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    current_citizen: User = Depends(require_roles(UserRole.CITIZEN)),
+    db: Session = Depends(get_db),
+) -> CitizenHistoryListResponse:
+    """Retrieve citizen-safe status history (without internal notes or staff IDs)."""
+    grievance, history = get_citizen_grievance_history(
+        db,
+        citizen_user_id=current_citizen.user_id,
+        grievance_id=grievance_id,
+    )
+    return CitizenHistoryListResponse(
+        grievance_id=grievance.grievance_id,
+        items=[to_citizen_history_entry(item) for item in history],
+        total=len(history),
+    )
+
+
+@router.post("/{grievance_id}/confirm-resolution", response_model=GrievanceCitizenResponse)
+def confirm_grievance_resolution_endpoint(
+    payload: CitizenConfirmResolutionRequest,
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    current_citizen: User = Depends(require_roles(UserRole.CITIZEN)),
+    db: Session = Depends(get_db),
+) -> GrievanceCitizenResponse:
+    """Confirm satisfactory resolution on a RESOLVED grievance, transitioning it to CLOSED."""
+    grievance = citizen_confirm_resolution(
+        db,
+        citizen=current_citizen,
+        grievance_id=grievance_id,
+        payload=payload,
+    )
+    return GrievanceCitizenResponse.model_validate(grievance)
+
+
+@router.post("/{grievance_id}/dispute", response_model=GrievanceCitizenResponse)
+def dispute_grievance_endpoint(
+    payload: CitizenDisputeRequest,
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    current_citizen: User = Depends(require_roles(UserRole.CITIZEN)),
+    db: Session = Depends(get_db),
+) -> GrievanceCitizenResponse:
+    """Dispute a RESOLVED or REJECTED grievance owned by the authenticated citizen."""
+    grievance = citizen_dispute_grievance(
+        db,
+        citizen=current_citizen,
+        grievance_id=grievance_id,
+        payload=payload,
     )
     return GrievanceCitizenResponse.model_validate(grievance)

@@ -9,16 +9,30 @@ from app.models.grievance import (
     GrievanceStatus,
     ResolutionActor,
 )
+from app.models.grievance_assignment import (
+    AssignmentActorType,
+    AssignmentEndedReason,
+    GrievanceAssignment,
+)
 from app.models.grievance_history import MockGrievanceHistory
+from app.models.grievance_status_history import (
+    GrievanceStatusHistory,
+    HistoryActorType,
+)
 from app.models.user import User, UserRole
 
 __all__ = [
+    "AssignmentActorType",
+    "AssignmentEndedReason",
     "DepartmentDirectory",
     "Grievance",
+    "GrievanceAssignment",
     "GrievanceCategoryMaster",
     "GrievanceLanguage",
     "GrievancePriority",
     "GrievanceStatus",
+    "GrievanceStatusHistory",
+    "HistoryActorType",
     "MockGrievanceHistory",
     "ResolutionActor",
     "User",
