@@ -8,6 +8,7 @@ from app.services.category_policy import (
     build_policy_from_record,
     get_category_policy,
     list_protected_categories,
+    requires_human_review_clause,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "build_policy_from_record",
     "get_category_policy",
     "list_protected_categories",
+    "requires_human_review_clause",
 ]

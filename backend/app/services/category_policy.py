@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import GrievanceCategoryMaster
@@ -85,6 +85,16 @@ def list_protected_categories(session: Session) -> list[CategoryPolicy]:
     )
     records = session.scalars(stmt).all()
     return [build_policy_from_record(record) for record in records]
+
+
+def requires_human_review_clause(required: bool = True) -> ColumnElement[bool]:
+    """Return the authoritative SQL predicate matching `build_policy_from_record().requires_human_review`."""
+    clause = or_(
+        GrievanceCategoryMaster.sensitive.is_(True),
+        GrievanceCategoryMaster.identity_hiding.is_(True),
+        GrievanceCategoryMaster.auto_resolution_allowed.is_(False),
+    )
+    return clause if required else ~clause
 
 
 def assert_auto_close_permitted(policy: CategoryPolicy) -> None:

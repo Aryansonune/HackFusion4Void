@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse
 from app.api.deps import dispose_cached_engines
 from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.categories import router as categories_router
+from app.api.v1.departments import router as departments_router
 from app.config import settings
 from app.core.security import Argon2ConcurrencyExceededError
 
@@ -53,6 +55,8 @@ def handle_argon2_saturation(
 
 app.include_router(auth_router)
 app.include_router(admin_users_router)
+app.include_router(categories_router)
+app.include_router(departments_router)
 
 
 @app.get("/health", tags=["health"])
