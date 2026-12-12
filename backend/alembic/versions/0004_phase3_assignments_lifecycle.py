@@ -1,6 +1,6 @@
 """Create Phase 3 Increment 4 grievance assignments and append-only status history.
 
-Revision ID: 0004_phase3_assignments_lifecycle
+Revision ID: 0004_phase3_lifecycle
 Revises: 0003_phase3_grievances
 Create Date: 2026-12-11
 """
@@ -11,7 +11,7 @@ from alembic import context, op
 import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
-revision: str = "0004_phase3_assignments_lifecycle"
+revision: str = "0004_phase3_lifecycle"
 down_revision: Union[str, Sequence[str], None] = "0003_phase3_grievances"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -222,11 +222,11 @@ def _backfill_initial_status_history(dialect_name: str) -> None:
                 created_at
             )
             SELECT
-                substr(md5(g.grievance_id || ':' || g.created_at::text || ':initial'), 1, 8)
-                || '-' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':initial'), 9, 4)
-                || '-4' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':initial'), 14, 3)
-                || '-a' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':initial'), 18, 3)
-                || '-' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':initial'), 21, 12),
+                substr(md5(g.grievance_id || ':' || g.created_at::text || ':' || 'initial'), 1, 8)
+                || '-' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':' || 'initial'), 9, 4)
+                || '-4' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':' || 'initial'), 14, 3)
+                || '-a' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':' || 'initial'), 18, 3)
+                || '-' || substr(md5(g.grievance_id || ':' || g.created_at::text || ':' || 'initial'), 21, 12),
                 g.grievance_id,
                 NULL,
                 g.status,

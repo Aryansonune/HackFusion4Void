@@ -27,11 +27,11 @@ router = APIRouter(prefix="/api/v1/admin/users", tags=["admin-users"])
 )
 def create_user_as_admin(
     payload: AdminCreateUserRequest,
-    _admin: User = Depends(require_roles(UserRole.ADMIN)),
+    acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
     db: Session = Depends(get_db),
 ) -> UserPublicResponse:
     """Provision an OFFICER, ADMIN, or CITIZEN account (ADMIN only)."""
-    created = admin_create_user(db, payload)
+    created = admin_create_user(db, payload, acting_admin=acting_admin)
     return UserPublicResponse.model_validate(created)
 
 

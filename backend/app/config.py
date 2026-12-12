@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     argon2_acquire_timeout_seconds: float = Field(default=0.25, ge=0.01, le=10.0)
     trusted_proxy_ips: list[str] = []
 
+    # Configurable audit retention defaults (policy defaults, not legal guarantees) & model allowlist.
+    audit_log_retention_days: int = Field(default=365, ge=30, le=3650)
+    audit_log_protected_retention_days: int = Field(default=2555, ge=365, le=3650)
+    approved_audit_model_names: list[str] = []
+
     @field_validator("jwt_algorithm")
     @classmethod
     def _validate_jwt_algorithm(cls, value: str) -> str:

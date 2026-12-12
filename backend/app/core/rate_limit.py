@@ -17,6 +17,24 @@ from fastapi import HTTPException, Request, status
 from app.config import settings
 
 
+class RateLimitExceededError(HTTPException):
+    """HTTP 429 error carrying whether this block crossed a new window audit threshold."""
+
+    def __init__(
+        self,
+        *,
+        detail: str,
+        retry_after: int,
+        should_audit_block: bool,
+    ) -> None:
+        super().__init__(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
+        )
+        self.should_audit_block = should_audit_block
+
+
 class SlidingWindowRateLimiter:
     """Thread-safe in-memory sliding-window rate limiter with bounded key storage."""
 
@@ -41,6 +59,7 @@ class SlidingWindowRateLimiter:
         self._clock = clock
         self._lock = threading.Lock()
         self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+        self._emitted_blocks: dict[str, float] = {}
 
     def _purge_expired_buckets_locked(self, cutoff: float) -> None:
         """Delete buckets whose newest recorded attempt is already outside the window."""
@@ -51,15 +70,23 @@ class SlidingWindowRateLimiter:
         ]
         for tracked_key in expired_keys:
             del self._buckets[tracked_key]
+            self._emitted_blocks.pop(tracked_key, None)
 
-    def check_and_record(self, key: str) -> tuple[bool, int]:
-        """Record an attempt when within quota; return ``(allowed, retry_after_seconds)``.
+    def _mark_block_audit_locked(self, key: str, now: float, cutoff: float) -> bool:
+        last_emitted = self._emitted_blocks.get(key)
+        if last_emitted is None or last_emitted <= cutoff:
+            if len(self._emitted_blocks) >= self._max_keys:
+                stale = [k for k, ts in self._emitted_blocks.items() if ts <= cutoff]
+                for k in stale:
+                    del self._emitted_blocks[k]
+                if len(self._emitted_blocks) >= self._max_keys:
+                    return False
+            self._emitted_blocks[key] = now
+            return True
+        return False
 
-        When the tracked key cache reaches ``max_keys``, expired buckets are purged
-        first. If all tracked entries remain active/unexpired, unseen keys fail closed
-        with ``(False, retry_after)`` rather than evicting an active rate-limit entry
-        and resetting its quota.
-        """
+    def check_and_record_with_threshold(self, key: str) -> tuple[bool, int, bool]:
+        """Record an attempt; return ``(allowed, retry_after_seconds, should_audit_block)``."""
         now = self._clock()
         cutoff = now - self._window_seconds
 
@@ -77,7 +104,10 @@ class SlidingWindowRateLimiter:
                         if oldest_bucket
                         else 1
                     )
-                    return False, retry_after
+                    should_audit = self._mark_block_audit_locked(
+                        "__cache_overflow__", now, cutoff
+                    )
+                    return False, retry_after, should_audit
                 bucket = deque()
                 self._buckets[key] = bucket
             else:
@@ -88,10 +118,16 @@ class SlidingWindowRateLimiter:
 
             if len(bucket) >= self._max_requests:
                 retry_after = max(1, math.ceil((bucket[0] + self._window_seconds) - now))
-                return False, retry_after
+                should_audit = self._mark_block_audit_locked(key, now, cutoff)
+                return False, retry_after, should_audit
 
             bucket.append(now)
-            return True, 0
+            return True, 0, False
+
+    def check_and_record(self, key: str) -> tuple[bool, int]:
+        """Record an attempt when within quota; return ``(allowed, retry_after_seconds)``."""
+        allowed, retry_after, _ = self.check_and_record_with_threshold(key)
+        return allowed, retry_after
 
     def key_count(self) -> int:
         """Return the number of currently tracked keys (bounded by ``max_keys``)."""
@@ -102,6 +138,7 @@ class SlidingWindowRateLimiter:
         """Remove all tracked keys and timestamps."""
         with self._lock:
             self._buckets.clear()
+            self._emitted_blocks.clear()
 
     def reconfigure(
         self,
@@ -116,6 +153,7 @@ class SlidingWindowRateLimiter:
             self._window_seconds = float(window_seconds)
             self._max_keys = max_keys
             self._buckets.clear()
+            self._emitted_blocks.clear()
 
 
 def extract_client_ip(
@@ -194,32 +232,36 @@ def enforce_login_rate_limit(request: Request, normalized_email: str) -> None:
     """Enforce aggregate per-IP and targeted per-(IP, normalized email) login limits."""
     client_ip = extract_client_ip(request)
 
-    ip_allowed, ip_retry_after = login_ip_rate_limiter.check_and_record(f"login-ip:{client_ip}")
+    ip_allowed, ip_retry_after, ip_should_audit = login_ip_rate_limiter.check_and_record_with_threshold(
+        f"login-ip:{client_ip}"
+    )
     if not ip_allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        raise RateLimitExceededError(
             detail="Too many login attempts from this address. Please try again later.",
-            headers={"Retry-After": str(ip_retry_after)},
+            retry_after=ip_retry_after,
+            should_audit_block=ip_should_audit,
         )
 
-    allowed, retry_after = login_rate_limiter.check_and_record(
+    allowed, retry_after, should_audit = login_rate_limiter.check_and_record_with_threshold(
         f"login:{client_ip}:{normalized_email}"
     )
     if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        raise RateLimitExceededError(
             detail="Too many login attempts. Please try again later.",
-            headers={"Retry-After": str(retry_after)},
+            retry_after=retry_after,
+            should_audit_block=should_audit,
         )
 
 
 def enforce_register_rate_limit(request: Request) -> None:
     """Reject registration floods keyed by client IP."""
     client_ip = extract_client_ip(request)
-    allowed, retry_after = register_rate_limiter.check_and_record(f"register:{client_ip}")
+    allowed, retry_after, should_audit = register_rate_limiter.check_and_record_with_threshold(
+        f"register:{client_ip}"
+    )
     if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        raise RateLimitExceededError(
             detail="Too many registration attempts. Please try again later.",
-            headers={"Retry-After": str(retry_after)},
+            retry_after=retry_after,
+            should_audit_block=should_audit,
         )

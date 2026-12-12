@@ -3,7 +3,7 @@
 from collections.abc import Callable, Generator
 import threading
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -11,7 +11,15 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import require_jwt_secret_key, settings
 from app.core.security import TokenValidationError, decode_access_token
 from app.db.session import create_db_engine, create_session_factory, require_database_url
+from app.models.audit_log import (
+    AuditAction,
+    AuditActorType,
+    AuditOutcome,
+    AuditResourceType,
+)
 from app.models.user import User, UserRole
+from app.schemas.audit import APPROVED_AUDIT_ROUTE_NAMES
+from app.services.audit_service import record_security_audit_event
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 _engine_cache_lock = threading.Lock()
@@ -55,11 +63,21 @@ def _unauthorized_exception() -> HTTPException:
     )
 
 
+def _extract_approved_route_name(request: Request) -> str | None:
+    route = request.scope.get("route")
+    route_name = getattr(route, "name", None)
+    if isinstance(route_name, str) and route_name in APPROVED_AUDIT_ROUTE_NAMES:
+        return route_name
+    return None
+
+
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
     """Validate JWT signature/expiry and verify live DB user activation, role, and token_version."""
+    # Missing bearer headers are intentionally excluded from audit_logs to prevent unauth DB flooding.
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthorized_exception()
 
@@ -71,25 +89,71 @@ def get_current_user(
             algorithm=settings.jwt_algorithm,
         )
     except (TokenValidationError, RuntimeError) as exc:
+        # Unverified/malformed/expired anonymous tokens are excluded to prevent unauth DB flooding.
         raise _unauthorized_exception() from exc
 
     user = db.get(User, payload["sub"])
-    if user is None or not user.is_active:
-        raise _unauthorized_exception()
-    if user.token_version != payload["tv"]:
-        raise _unauthorized_exception()
-    if user.role != payload["role"]:
+    rejection_reason: str | None = None
+    if user is None:
+        rejection_reason = "invalid_token"
+    elif not user.is_active:
+        rejection_reason = "inactive_user"
+    elif user.token_version != payload["tv"]:
+        rejection_reason = "stale_token_version"
+    elif user.role != payload["role"]:
+        rejection_reason = "role_mismatch"
+
+    if rejection_reason is not None:
+        route_name = _extract_approved_route_name(request)
+        if route_name is not None:
+            actor_type = (
+                AuditActorType(user.role) if user is not None else AuditActorType.ANONYMOUS
+            )
+            actor_user_id = user.user_id if user is not None else None
+            record_security_audit_event(
+                db,
+                action=AuditAction.AUTH_TOKEN_REJECTED,
+                actor_type=actor_type,
+                actor_user_id=actor_user_id,
+                resource_type=AuditResourceType.AUTH,
+                resource_id=actor_user_id,
+                outcome=AuditOutcome.DENIED,
+                metadata={
+                    "reason_code": rejection_reason,
+                    "route_name": route_name,
+                },
+            )
         raise _unauthorized_exception()
 
     return user
 
 
-def require_roles(*allowed_roles: UserRole) -> Callable[[User], User]:
+def require_roles(*allowed_roles: UserRole) -> Callable[..., User]:
     """Build a server-side dependency restricting access to the specified DB roles."""
     allowed_values = {role.value for role in allowed_roles}
 
-    def _role_guard(current_user: User = Depends(get_current_user)) -> User:
+    def _role_guard(
+        request: Request,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> User:
         if current_user.role not in allowed_values:
+            route_name = _extract_approved_route_name(request)
+            if route_name is not None:
+                record_security_audit_event(
+                    db,
+                    action=AuditAction.RBAC_ACCESS_DENIED,
+                    actor_type=AuditActorType(current_user.role),
+                    actor_user_id=current_user.user_id,
+                    resource_type=AuditResourceType.AUTH,
+                    resource_id=None,
+                    outcome=AuditOutcome.DENIED,
+                    metadata={
+                        "required_roles": sorted(allowed_values),
+                        "actual_role": current_user.role,
+                        "route_name": route_name,
+                    },
+                )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to perform this action.",

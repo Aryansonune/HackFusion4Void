@@ -408,7 +408,7 @@ def test_migration_0004_backfill_validation_downgrade_and_pg_ddl(
     bad_engine.dispose()
 
     with pytest.raises(RuntimeError, match="non-initial grievance statuses"):
-        command.upgrade(bad_cfg, "0004_phase3_assignments_lifecycle")
+        command.upgrade(bad_cfg, "0004_phase3_lifecycle")
 
     # 3. Verify PostgreSQL offline DDL emits partial unique index, triggers, and status guard
     capsys.readouterr()

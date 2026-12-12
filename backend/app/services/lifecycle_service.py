@@ -1,13 +1,20 @@
-"""Grievance assignment isolation, transition engine, and dispute adjudication service."""
+"""Grievance assignment isolation, transition engine, protected-read locking, and audit integration."""
 
-from contextlib import nullcontext
+from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.session import sqlite_write_ctx
 from app.db.types import utc_now
+from app.models.audit_log import (
+    AuditAction,
+    AuditActorType,
+    AuditOutcome,
+    AuditResourceType,
+)
 from app.models.department import DepartmentDirectory
 from app.models.grievance import Grievance, GrievanceStatus, ResolutionActor
 from app.models.grievance_assignment import (
@@ -24,12 +31,19 @@ from app.schemas.lifecycle import (
     AdminAdjudicateAction,
     AdminAdjudicateRequest,
     AdminAssignGrievanceRequest,
+    AdminGrievanceDetailResponse,
     CitizenConfirmResolutionRequest,
     CitizenDisputeRequest,
+    OfficerGrievanceDetailResponse,
     OfficerTransitionAction,
     OfficerTransitionRequest,
+    build_admin_detail_response,
+    build_officer_detail_response,
 )
-from app.services.auth_service import _sqlite_admin_update_lock
+from app.services.audit_service import (
+    add_success_audit,
+    record_business_failure_audit,
+)
 from app.services.grievance_service import normalize_grievance_id
 
 _ASSIGNABLE_STATUSES = {
@@ -56,12 +70,8 @@ def _discard_clean_read_tx(db: Session) -> None:
 
 
 def _lock_ctx(db: Session):
-    """Serialize SQLite test writes only; PostgreSQL relies on row locks and transactions."""
-    return (
-        _sqlite_admin_update_lock
-        if db.get_bind().dialect.name == "sqlite"
-        else nullcontext()
-    )
+    """Serialize SQLite writes in single-process tests; PostgreSQL uses row locks and MVCC."""
+    return sqlite_write_ctx(db)
 
 
 def _unauthorized() -> HTTPException:
@@ -234,36 +244,189 @@ def list_officer_assigned_grievances(
     return items, total
 
 
+def _peek_grievance_protection(
+    db: Session,
+    cleaned_id: str,
+) -> tuple[bool, bool] | None:
+    """Inspect immutable submission-time protection flags without acquiring write locks."""
+    row = db.execute(
+        select(Grievance.policy_sensitive, Grievance.policy_identity_hiding).where(
+            Grievance.grievance_id == cleaned_id
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    return bool(row[0]), bool(row[1])
+
+
 def get_officer_assigned_grievance_detail(
     db: Session,
     *,
     officer: User,
     grievance_id: str,
-) -> tuple[Grievance, GrievanceAssignment, list[GrievanceStatusHistory]]:
-    """Return detail for an assigned grievance only if live officer eligibility holds."""
+) -> OfficerGrievanceDetailResponse:
+    """Return detail DTO for an assigned grievance; lock, DTO-materialize, and audit if protected."""
     cleaned_id = normalize_grievance_id(grievance_id)
-    grievance = db.get(Grievance, cleaned_id)
-    active_assignment = db.scalar(
-        select(GrievanceAssignment).where(
-            GrievanceAssignment.grievance_id == cleaned_id,
-            GrievanceAssignment.is_active.is_(True),
-        )
-    )
-    if (
-        grievance is None
-        or active_assignment is None
-        or active_assignment.officer_user_id != officer.user_id
-        or not _is_officer_eligible_for_grievance(
-            officer=officer,
-            grievance=grievance,
-            department_id=active_assignment.department_id,
-        )
-    ):
+    protection = _peek_grievance_protection(db, cleaned_id)
+    if protection is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Grievance not found.",
         )
-    return grievance, active_assignment, _load_grievance_history(db, grievance.grievance_id)
+
+    is_protected = protection[0] or protection[1]
+    if not is_protected:
+        grievance = db.get(Grievance, cleaned_id)
+        active_assignment = db.scalar(
+            select(GrievanceAssignment).where(
+                GrievanceAssignment.grievance_id == cleaned_id,
+                GrievanceAssignment.is_active.is_(True),
+            )
+        )
+        if (
+            grievance is None
+            or active_assignment is None
+            or active_assignment.officer_user_id != officer.user_id
+            or not _is_officer_eligible_for_grievance(
+                officer=officer,
+                grievance=grievance,
+                department_id=active_assignment.department_id,
+            )
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Grievance not found.",
+            )
+        return build_officer_detail_response(
+            grievance=grievance,
+            active_assignment=active_assignment,
+            history=_load_grievance_history(db, grievance.grievance_id),
+        )
+
+    officer_id = officer.user_id
+    expected_role = officer.role
+    expected_tv = officer.token_version
+    auth_failure_audit: dict[str, Any] | None = None
+
+    try:
+        with _lock_ctx(db):
+            _discard_clean_read_tx(db)
+
+            # 1. Lock user in global order: users -> grievances -> grievance_assignments
+            locked_users = _lock_users(db, [officer_id])
+            live_officer = locked_users.get(officer_id)
+            if (
+                live_officer is None
+                or not live_officer.is_active
+                or live_officer.role != expected_role
+                or live_officer.token_version != expected_tv
+            ):
+                reason_code = (
+                    "invalid_token"
+                    if live_officer is None
+                    else (
+                        "inactive_user"
+                        if not live_officer.is_active
+                        else (
+                            "role_mismatch"
+                            if live_officer.role != expected_role
+                            else "stale_token_version"
+                        )
+                    )
+                )
+                auth_failure_audit = {
+                    "action": AuditAction.AUTH_TOKEN_REJECTED,
+                    "actor_type": (
+                        AuditActorType(live_officer.role)
+                        if live_officer is not None
+                        else AuditActorType.ANONYMOUS
+                    ),
+                    "actor_user_id": officer_id if live_officer is not None else None,
+                    "resource_type": AuditResourceType.AUTH,
+                    "resource_id": officer_id if live_officer is not None else None,
+                    "outcome": AuditOutcome.DENIED,
+                    "metadata": {
+                        "reason_code": reason_code,
+                        "route_name": "get_officer_grievance_detail_endpoint",
+                    },
+                }
+                db.rollback()
+                raise _unauthorized()
+
+            # 2. Lock grievance
+            grievance = _lock_grievance(db, cleaned_id)
+            if grievance is None:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
+                )
+
+            # 3. Lock active assignments and revalidate live eligibility under all locks
+            active_assignments = _lock_active_assignments(db, grievance.grievance_id)
+            active_assignment = active_assignments[0] if active_assignments else None
+            if (
+                active_assignment is None
+                or active_assignment.officer_user_id != live_officer.user_id
+                or not _is_officer_eligible_for_grievance(
+                    officer=live_officer,
+                    grievance=grievance,
+                    department_id=active_assignment.department_id,
+                )
+            ):
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
+                )
+
+            # 4. Eagerly materialize complete DTO BEFORE audit commit (zero post-commit ORM reads)
+            history = _load_grievance_history(db, grievance.grievance_id)
+            dto = build_officer_detail_response(
+                grievance=grievance,
+                active_assignment=active_assignment,
+                history=history,
+            )
+
+            if db.new or db.dirty or db.deleted:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Protected read aborted due to unexpected session state.",
+                )
+
+            # 5. Fail-closed audit construct + commit while locks are still held
+            try:
+                add_success_audit(
+                    db,
+                    action=AuditAction.PROTECTED_GRIEVANCE_ACCESSED,
+                    actor_type=AuditActorType.OFFICER,
+                    actor_user_id=live_officer.user_id,
+                    resource_type=AuditResourceType.GRIEVANCE,
+                    resource_id=grievance.grievance_id,
+                    policy_sensitive=grievance.policy_sensitive,
+                    policy_identity_hiding=grievance.policy_identity_hiding,
+                    has_grievance=True,
+                    metadata={
+                        "policy_sensitive": bool(grievance.policy_sensitive),
+                        "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                        "access_scope": "detail",
+                        "actor_department_id": live_officer.department_id,
+                    },
+                )
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Protected grievance access audit could not be recorded.",
+                ) from exc
+
+            return dto
+    except HTTPException:
+        if auth_failure_audit is not None:
+            record_business_failure_audit(db, **auth_failure_audit)
+        raise
 
 
 def list_admin_grievances(
@@ -322,21 +485,176 @@ def list_admin_grievances(
 def get_admin_grievance_detail(
     db: Session,
     *,
+    acting_admin: User,
     grievance_id: str,
-) -> tuple[Grievance, list[GrievanceAssignment], list[GrievanceStatusHistory]]:
-    """Return full grievance operational detail and provenance for Admin."""
+) -> AdminGrievanceDetailResponse:
+    """Return full grievance operational DTO; lock, DTO-materialize, and audit if protected."""
     cleaned_id = normalize_grievance_id(grievance_id)
-    grievance = db.get(Grievance, cleaned_id)
-    if grievance is None:
+    protection = _peek_grievance_protection(db, cleaned_id)
+    if protection is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Grievance not found.",
         )
-    return (
-        grievance,
-        _load_grievance_assignments(db, grievance.grievance_id),
-        _load_grievance_history(db, grievance.grievance_id),
+
+    is_protected = protection[0] or protection[1]
+    if not is_protected:
+        grievance = db.get(Grievance, cleaned_id)
+        if grievance is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Grievance not found.",
+            )
+        return build_admin_detail_response(
+            grievance=grievance,
+            assignments=_load_grievance_assignments(db, grievance.grievance_id),
+            history=_load_grievance_history(db, grievance.grievance_id),
+        )
+
+    admin_id = acting_admin.user_id
+    expected_tv = acting_admin.token_version
+    auth_failure_audit: dict[str, Any] | None = None
+
+    try:
+        with _lock_ctx(db):
+            _discard_clean_read_tx(db)
+
+            # 1. Lock acting admin user
+            locked_users = _lock_users(db, [admin_id])
+            live_admin = locked_users.get(admin_id)
+            if (
+                live_admin is None
+                or not live_admin.is_active
+                or live_admin.role != UserRole.ADMIN.value
+                or live_admin.token_version != expected_tv
+            ):
+                reason_code = (
+                    "invalid_token"
+                    if live_admin is None
+                    else (
+                        "inactive_user"
+                        if not live_admin.is_active
+                        else (
+                            "role_mismatch"
+                            if live_admin.role != UserRole.ADMIN.value
+                            else "stale_token_version"
+                        )
+                    )
+                )
+                auth_failure_audit = {
+                    "action": AuditAction.AUTH_TOKEN_REJECTED,
+                    "actor_type": (
+                        AuditActorType(live_admin.role)
+                        if live_admin is not None
+                        else AuditActorType.ANONYMOUS
+                    ),
+                    "actor_user_id": admin_id if live_admin is not None else None,
+                    "resource_type": AuditResourceType.AUTH,
+                    "resource_id": admin_id if live_admin is not None else None,
+                    "outcome": AuditOutcome.DENIED,
+                    "metadata": {
+                        "reason_code": reason_code,
+                        "route_name": "get_admin_grievance_detail_endpoint",
+                    },
+                }
+                db.rollback()
+                raise _unauthorized()
+
+            # 2. Lock grievance
+            grievance = _lock_grievance(db, cleaned_id)
+            if grievance is None:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
+                )
+
+            # 3. Lock active assignments (consistent global lock order)
+            _lock_active_assignments(db, grievance.grievance_id)
+            assignments = _load_grievance_assignments(db, grievance.grievance_id)
+            history = _load_grievance_history(db, grievance.grievance_id)
+
+            # 4. Eagerly materialize complete DTO BEFORE audit commit (zero post-commit ORM reads)
+            dto = build_admin_detail_response(
+                grievance=grievance,
+                assignments=assignments,
+                history=history,
+            )
+
+            if db.new or db.dirty or db.deleted:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Protected read aborted due to unexpected session state.",
+                )
+
+            # 5. Fail-closed audit construct + commit while locks are still held
+            try:
+                add_success_audit(
+                    db,
+                    action=AuditAction.PROTECTED_GRIEVANCE_ACCESSED,
+                    actor_type=AuditActorType.ADMIN,
+                    actor_user_id=live_admin.user_id,
+                    resource_type=AuditResourceType.GRIEVANCE,
+                    resource_id=grievance.grievance_id,
+                    policy_sensitive=grievance.policy_sensitive,
+                    policy_identity_hiding=grievance.policy_identity_hiding,
+                    has_grievance=True,
+                    metadata={
+                        "policy_sensitive": bool(grievance.policy_sensitive),
+                        "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                        "access_scope": "detail",
+                        "actor_department_id": None,
+                    },
+                )
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Protected grievance access audit could not be recorded.",
+                ) from exc
+
+            return dto
+    except HTTPException:
+        if auth_failure_audit is not None:
+            record_business_failure_audit(db, **auth_failure_audit)
+        raise
+
+
+def _auth_fail_dict(
+    *,
+    live_user: User | None,
+    user_id: str,
+    route_name: str,
+    expected_role: str,
+) -> dict[str, Any]:
+    reason_code = (
+        "invalid_token"
+        if live_user is None
+        else (
+            "inactive_user"
+            if not live_user.is_active
+            else (
+                "role_mismatch"
+                if live_user.role != expected_role
+                else "stale_token_version"
+            )
+        )
     )
+    return {
+        "action": AuditAction.AUTH_TOKEN_REJECTED,
+        "actor_type": (
+            AuditActorType(live_user.role)
+            if live_user is not None
+            else AuditActorType.ANONYMOUS
+        ),
+        "actor_user_id": user_id if live_user is not None else None,
+        "resource_type": AuditResourceType.AUTH,
+        "resource_id": user_id if live_user is not None else None,
+        "outcome": AuditOutcome.DENIED,
+        "metadata": {"reason_code": reason_code, "route_name": route_name},
+    }
 
 
 def admin_assign_grievance(
@@ -349,131 +667,338 @@ def admin_assign_grievance(
     """Assign or reassign an eligible officer following global lock order users -> grievances -> assignments."""
     cleaned_gid = normalize_grievance_id(grievance_id)
     acting_admin_id = acting_admin.user_id
+    expected_tv = acting_admin.token_version
+    failure_audit: dict[str, Any] | None = None
 
-    with _lock_ctx(db):
-        _discard_clean_read_tx(db)
+    try:
+        with _lock_ctx(db):
+            _discard_clean_read_tx(db)
 
-        # 1. Lock users in deterministic user_id ASC order
-        locked_users = _lock_users(db, [acting_admin_id, payload.officer_user_id])
-        live_admin = locked_users.get(acting_admin_id)
-        if live_admin is None or live_admin.role != UserRole.ADMIN.value or not live_admin.is_active:
-            raise _unauthorized()
+            # 1. Lock users in deterministic user_id ASC order
+            locked_users = _lock_users(db, [acting_admin_id, payload.officer_user_id])
+            live_admin = locked_users.get(acting_admin_id)
+            if (
+                live_admin is None
+                or live_admin.role != UserRole.ADMIN.value
+                or not live_admin.is_active
+                or live_admin.token_version != expected_tv
+            ):
+                failure_audit = _auth_fail_dict(
+                    live_user=live_admin,
+                    user_id=acting_admin_id,
+                    route_name="admin_assign_grievance_endpoint",
+                    expected_role=UserRole.ADMIN.value,
+                )
+                db.rollback()
+                raise _unauthorized()
 
-        target_officer = locked_users.get(payload.officer_user_id)
-        if target_officer is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Target officer user not found.",
-            )
-        if target_officer.role != UserRole.OFFICER.value or not target_officer.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Target user must be an active OFFICER account.",
-            )
-
-        # 2. Lock grievance in grievance_id ASC order
-        grievance = _lock_grievance(db, cleaned_gid)
-        if grievance is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Grievance not found.",
-            )
-        if grievance.status not in _ASSIGNABLE_STATUSES:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot assign grievance in status '{grievance.status}'.",
-            )
-
-        target_dept_id = payload.department_id or grievance.department_id
-        if payload.department_id is not None:
-            dept = db.get(DepartmentDirectory, target_dept_id)
-            if dept is None:
+            target_officer = locked_users.get(payload.officer_user_id)
+            if target_officer is None:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_ASSIGNED,
+                    "actor_type": AuditActorType.ADMIN,
+                    "actor_user_id": acting_admin_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": cleaned_gid,
+                    "outcome": AuditOutcome.FAILURE,
+                    "metadata": {"outcome_reason": "target_not_found"},
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Target officer user not found.",
+                )
+            if target_officer.role != UserRole.OFFICER.value or not target_officer.is_active:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_ASSIGNED,
+                    "actor_type": AuditActorType.ADMIN,
+                    "actor_user_id": acting_admin_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": cleaned_gid,
+                    "outcome": AuditOutcome.FAILURE,
+                    "metadata": {
+                        "officer_user_id": target_officer.user_id,
+                        "outcome_reason": "inactive_or_non_officer",
+                    },
+                }
+                db.rollback()
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=f"Unknown department_id '{target_dept_id}'.",
+                    detail="Target user must be an active OFFICER account.",
                 )
 
-        if target_officer.department_id != target_dept_id:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Officer department_id does not match target grievance department.",
-            )
+            # 2. Lock grievance in grievance_id ASC order
+            grievance = _lock_grievance(db, cleaned_gid)
+            if grievance is None:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_ASSIGNED,
+                    "actor_type": AuditActorType.ADMIN,
+                    "actor_user_id": acting_admin_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": cleaned_gid,
+                    "outcome": AuditOutcome.FAILURE,
+                    "metadata": {
+                        "officer_user_id": target_officer.user_id,
+                        "outcome_reason": "grievance_not_found",
+                    },
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
+                )
+            if grievance.status not in _ASSIGNABLE_STATUSES:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_ASSIGNED,
+                    "actor_type": AuditActorType.ADMIN,
+                    "actor_user_id": acting_admin_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": grievance.grievance_id,
+                    "outcome": AuditOutcome.DENIED,
+                    "policy_sensitive": grievance.policy_sensitive,
+                    "policy_identity_hiding": grievance.policy_identity_hiding,
+                    "has_grievance": True,
+                    "metadata": {
+                        "officer_user_id": target_officer.user_id,
+                        "from_status": grievance.status,
+                        "policy_sensitive": bool(grievance.policy_sensitive),
+                        "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                        "outcome_reason": "invalid_status",
+                    },
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot assign grievance in status '{grievance.status}'.",
+                )
 
-        is_protected = bool(grievance.policy_sensitive or grievance.policy_identity_hiding)
-        if is_protected and not target_officer.can_handle_sensitive:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Protected grievances require an officer with sensitive-case clearance.",
-            )
+            target_dept_id = payload.department_id or grievance.department_id
+            if payload.department_id is not None:
+                dept = db.get(DepartmentDirectory, target_dept_id)
+                if dept is None:
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_ASSIGNED,
+                        "actor_type": AuditActorType.ADMIN,
+                        "actor_user_id": acting_admin_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "officer_user_id": target_officer.user_id,
+                            "from_status": grievance.status,
+                            "policy_sensitive": bool(grievance.policy_sensitive),
+                            "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                            "outcome_reason": "unknown_department",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=f"Unknown department_id '{target_dept_id}'.",
+                    )
 
-        # 3. Lock active grievance_assignments in assignment_id ASC order
-        active_assignments = _lock_active_assignments(db, grievance.grievance_id)
-        now = utc_now()
-        was_reassignment = len(active_assignments) > 0
-        for prior in active_assignments:
-            prior.is_active = False
-            prior.ended_at = now
-            prior.ended_by_user_id = acting_admin_id
-            prior.ended_reason = AssignmentEndedReason.REASSIGNED.value
-        if active_assignments:
+            if target_officer.department_id != target_dept_id:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_ASSIGNED,
+                    "actor_type": AuditActorType.ADMIN,
+                    "actor_user_id": acting_admin_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": grievance.grievance_id,
+                    "outcome": AuditOutcome.DENIED,
+                    "policy_sensitive": grievance.policy_sensitive,
+                    "policy_identity_hiding": grievance.policy_identity_hiding,
+                    "has_grievance": True,
+                    "metadata": {
+                        "officer_user_id": target_officer.user_id,
+                        "department_id": target_dept_id,
+                        "from_status": grievance.status,
+                        "policy_sensitive": bool(grievance.policy_sensitive),
+                        "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                        "outcome_reason": "department_mismatch",
+                    },
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Officer department_id does not match target grievance department.",
+                )
+
+            is_protected = bool(grievance.policy_sensitive or grievance.policy_identity_hiding)
+            if is_protected and not target_officer.can_handle_sensitive:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_ASSIGNED,
+                    "actor_type": AuditActorType.ADMIN,
+                    "actor_user_id": acting_admin_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": grievance.grievance_id,
+                    "outcome": AuditOutcome.DENIED,
+                    "policy_sensitive": grievance.policy_sensitive,
+                    "policy_identity_hiding": grievance.policy_identity_hiding,
+                    "has_grievance": True,
+                    "metadata": {
+                        "officer_user_id": target_officer.user_id,
+                        "department_id": target_dept_id,
+                        "from_status": grievance.status,
+                        "policy_sensitive": bool(grievance.policy_sensitive),
+                        "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                        "outcome_reason": "clearance_required",
+                    },
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Protected grievances require an officer with sensitive-case clearance.",
+                )
+
+            # 3. Lock active grievance_assignments in assignment_id ASC order
+            active_assignments = _lock_active_assignments(db, grievance.grievance_id)
+            now = utc_now()
+            was_reassignment = len(active_assignments) > 0
+            prior_assignment_id = (
+                active_assignments[0].assignment_id if active_assignments else None
+            )
+            for prior in active_assignments:
+                prior.is_active = False
+                prior.ended_at = now
+                prior.ended_by_user_id = acting_admin_id
+                prior.ended_reason = AssignmentEndedReason.REASSIGNED.value
+            if active_assignments:
+                db.flush()
+
+            new_assignment = GrievanceAssignment(
+                grievance_id=grievance.grievance_id,
+                officer_user_id=target_officer.user_id,
+                department_id=target_dept_id,
+                assigned_by_user_id=acting_admin_id,
+                assigned_by_actor_type=AssignmentActorType.ADMIN.value,
+                assignment_reason=payload.assignment_reason,
+                is_active=True,
+                assigned_at=now,
+                ended_at=None,
+                ended_by_user_id=None,
+                ended_reason=None,
+            )
+            db.add(new_assignment)
             db.flush()
 
-        new_assignment = GrievanceAssignment(
-            grievance_id=grievance.grievance_id,
-            officer_user_id=target_officer.user_id,
-            department_id=target_dept_id,
-            assigned_by_user_id=acting_admin_id,
-            assigned_by_actor_type=AssignmentActorType.ADMIN.value,
-            assignment_reason=payload.assignment_reason,
-            is_active=True,
-            assigned_at=now,
-            ended_at=None,
-            ended_by_user_id=None,
-            ended_reason=None,
-        )
-        db.add(new_assignment)
+            previous_status = grievance.status
+            grievance.department_id = target_dept_id
+            grievance.status = GrievanceStatus.ASSIGNED.value
+            grievance.updated_at = now
 
-        previous_status = grievance.status
-        grievance.department_id = target_dept_id
-        grievance.status = GrievanceStatus.ASSIGNED.value
-        grievance.updated_at = now
-
-        default_summary = (
-            "Grievance reassigned to an authorized department officer."
-            if was_reassignment
-            else "Grievance assigned to an authorized department officer."
-        )
-        db.add(
-            GrievanceStatusHistory(
-                grievance_id=grievance.grievance_id,
-                from_status=previous_status,
-                to_status=GrievanceStatus.ASSIGNED.value,
-                actor_type=HistoryActorType.ADMIN.value,
-                actor_user_id=acting_admin_id,
-                citizen_summary=payload.citizen_summary or default_summary,
-                internal_note=payload.assignment_reason,
-                outcome_summary=None,
-                outcome_actor=None,
-                outcome_at=None,
-                created_at=now,
+            default_summary = (
+                "Grievance reassigned to an authorized department officer."
+                if was_reassignment
+                else "Grievance assigned to an authorized department officer."
             )
-        )
+            db.add(
+                GrievanceStatusHistory(
+                    grievance_id=grievance.grievance_id,
+                    from_status=previous_status,
+                    to_status=GrievanceStatus.ASSIGNED.value,
+                    actor_type=HistoryActorType.ADMIN.value,
+                    actor_user_id=acting_admin_id,
+                    citizen_summary=payload.citizen_summary or default_summary,
+                    internal_note=payload.assignment_reason,
+                    outcome_summary=None,
+                    outcome_actor=None,
+                    outcome_at=None,
+                    created_at=now,
+                )
+            )
 
-        try:
-            db.commit()
-        except IntegrityError as exc:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Concurrent assignment conflict detected; retry with current state.",
-            ) from exc
+            if was_reassignment:
+                assert prior_assignment_id is not None
+                add_success_audit(
+                    db,
+                    action=AuditAction.GRIEVANCE_REASSIGNED,
+                    actor_type=AuditActorType.ADMIN,
+                    actor_user_id=acting_admin_id,
+                    resource_type=AuditResourceType.GRIEVANCE,
+                    resource_id=grievance.grievance_id,
+                    policy_sensitive=grievance.policy_sensitive,
+                    policy_identity_hiding=grievance.policy_identity_hiding,
+                    has_grievance=True,
+                    created_at=now,
+                    metadata={
+                        "assignment_id": new_assignment.assignment_id,
+                        "prior_assignment_id": prior_assignment_id,
+                        "officer_user_id": target_officer.user_id,
+                        "department_id": target_dept_id,
+                        "from_status": previous_status,
+                        "to_status": GrievanceStatus.ASSIGNED.value,
+                        "policy_sensitive": bool(grievance.policy_sensitive),
+                        "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                        "outcome_reason": "reassigned",
+                    },
+                )
+            else:
+                add_success_audit(
+                    db,
+                    action=AuditAction.GRIEVANCE_ASSIGNED,
+                    actor_type=AuditActorType.ADMIN,
+                    actor_user_id=acting_admin_id,
+                    resource_type=AuditResourceType.GRIEVANCE,
+                    resource_id=grievance.grievance_id,
+                    policy_sensitive=grievance.policy_sensitive,
+                    policy_identity_hiding=grievance.policy_identity_hiding,
+                    has_grievance=True,
+                    created_at=now,
+                    metadata={
+                        "assignment_id": new_assignment.assignment_id,
+                        "officer_user_id": target_officer.user_id,
+                        "department_id": target_dept_id,
+                        "from_status": previous_status,
+                        "to_status": GrievanceStatus.ASSIGNED.value,
+                        "policy_sensitive": bool(grievance.policy_sensitive),
+                        "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                        "outcome_reason": "assigned",
+                    },
+                )
 
-        db.refresh(grievance)
-        return (
-            grievance,
-            _load_grievance_assignments(db, grievance.grievance_id),
-            _load_grievance_history(db, grievance.grievance_id),
-        )
+            conflict_audit = {
+                "action": AuditAction.GRIEVANCE_ASSIGNED,
+                "actor_type": AuditActorType.ADMIN,
+                "actor_user_id": acting_admin_id,
+                "resource_type": AuditResourceType.GRIEVANCE,
+                "resource_id": grievance.grievance_id,
+                "outcome": AuditOutcome.FAILURE,
+                "policy_sensitive": bool(grievance.policy_sensitive),
+                "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                "has_grievance": True,
+                "metadata": {
+                    "officer_user_id": target_officer.user_id,
+                    "department_id": target_dept_id,
+                    "from_status": previous_status,
+                    "policy_sensitive": bool(grievance.policy_sensitive),
+                    "policy_identity_hiding": bool(grievance.policy_identity_hiding),
+                    "outcome_reason": "concurrent_conflict",
+                },
+            }
+
+            try:
+                db.commit()
+            except IntegrityError as exc:
+                failure_audit = conflict_audit
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Concurrent assignment conflict detected; retry with current state.",
+                ) from exc
+
+            db.refresh(grievance)
+            return (
+                grievance,
+                _load_grievance_assignments(db, grievance.grievance_id),
+                _load_grievance_history(db, grievance.grievance_id),
+            )
+    except HTTPException:
+        if failure_audit is not None:
+            record_business_failure_audit(db, **failure_audit)
+        raise
 
 
 def officer_transition_grievance(
@@ -486,121 +1011,259 @@ def officer_transition_grievance(
     """Execute ASSIGNED -> IN_PROGRESS or ASSIGNED/IN_PROGRESS -> RESOLVED for eligible officer."""
     cleaned_gid = normalize_grievance_id(grievance_id)
     officer_id = officer.user_id
+    expected_tv = officer.token_version
+    failure_audit: dict[str, Any] | None = None
+    db_error_audit: dict[str, Any] | None = None
 
-    with _lock_ctx(db):
-        _discard_clean_read_tx(db)
+    try:
+        with _lock_ctx(db):
+            _discard_clean_read_tx(db)
 
-        # 1. Lock user
-        locked_users = _lock_users(db, [officer_id])
-        live_officer = locked_users.get(officer_id)
-        if (
-            live_officer is None
-            or live_officer.role != UserRole.OFFICER.value
-            or not live_officer.is_active
-        ):
-            raise _unauthorized()
-
-        # 2. Lock grievance
-        grievance = _lock_grievance(db, cleaned_gid)
-        if grievance is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Grievance not found.",
-            )
-
-        # 3. Lock active assignments
-        active_assignments = _lock_active_assignments(db, grievance.grievance_id)
-        active_assignment = active_assignments[0] if active_assignments else None
-        if (
-            active_assignment is None
-            or active_assignment.officer_user_id != live_officer.user_id
-            or not _is_officer_eligible_for_grievance(
-                officer=live_officer,
-                grievance=grievance,
-                department_id=active_assignment.department_id,
-            )
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Grievance not found.",
-            )
-
-        now = utc_now()
-        previous_status = grievance.status
-
-        if payload.target_status == OfficerTransitionAction.IN_PROGRESS:
-            if previous_status != GrievanceStatus.ASSIGNED.value:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot transition grievance from '{previous_status}' to IN_PROGRESS.",
-                )
-            grievance.status = GrievanceStatus.IN_PROGRESS.value
-            grievance.updated_at = now
-            db.add(
-                GrievanceStatusHistory(
-                    grievance_id=grievance.grievance_id,
-                    from_status=previous_status,
-                    to_status=GrievanceStatus.IN_PROGRESS.value,
-                    actor_type=HistoryActorType.OFFICER.value,
-                    actor_user_id=live_officer.user_id,
-                    citizen_summary=payload.citizen_summary
-                    or "Department officer has begun working on your grievance.",
-                    internal_note=payload.internal_note,
-                    outcome_summary=None,
-                    outcome_actor=None,
-                    outcome_at=None,
-                    created_at=now,
-                )
-            )
-            returned_assignment: GrievanceAssignment | None = active_assignment
-        else:
-            if previous_status not in (
-                GrievanceStatus.ASSIGNED.value,
-                GrievanceStatus.IN_PROGRESS.value,
+            # 1. Lock user
+            locked_users = _lock_users(db, [officer_id])
+            live_officer = locked_users.get(officer_id)
+            if (
+                live_officer is None
+                or live_officer.role != UserRole.OFFICER.value
+                or not live_officer.is_active
+                or live_officer.token_version != expected_tv
             ):
+                failure_audit = _auth_fail_dict(
+                    live_user=live_officer,
+                    user_id=officer_id,
+                    route_name="officer_transition_grievance_endpoint",
+                    expected_role=UserRole.OFFICER.value,
+                )
+                db.rollback()
+                raise _unauthorized()
+
+            # 2. Lock grievance
+            grievance = _lock_grievance(db, cleaned_gid)
+            if grievance is None:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                    "actor_type": AuditActorType.OFFICER,
+                    "actor_user_id": live_officer.user_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": cleaned_gid,
+                    "outcome": AuditOutcome.DENIED,
+                    "metadata": {"outcome_reason": "grievance_not_assigned_or_ineligible"},
+                }
+                db.rollback()
                 raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot transition grievance from '{previous_status}' to RESOLVED.",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
                 )
-            assert payload.resolution_summary is not None
-            active_assignment.is_active = False
-            active_assignment.ended_at = now
-            active_assignment.ended_by_user_id = live_officer.user_id
-            active_assignment.ended_reason = AssignmentEndedReason.RESOLVED.value
 
-            grievance.status = GrievanceStatus.RESOLVED.value
-            grievance.resolution_summary = payload.resolution_summary
-            grievance.resolution_actor = ResolutionActor.HUMAN_OFFICER.value
-            grievance.ai_auto_closed = False
-            grievance.resolved_at = now
-            grievance.closed_at = None
-            grievance.updated_at = now
+            # 3. Lock active assignments
+            active_assignments = _lock_active_assignments(db, grievance.grievance_id)
+            active_assignment = active_assignments[0] if active_assignments else None
+            if (
+                active_assignment is None
+                or active_assignment.officer_user_id != live_officer.user_id
+                or not _is_officer_eligible_for_grievance(
+                    officer=live_officer,
+                    grievance=grievance,
+                    department_id=active_assignment.department_id,
+                )
+            ):
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                    "actor_type": AuditActorType.OFFICER,
+                    "actor_user_id": live_officer.user_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": grievance.grievance_id,
+                    "outcome": AuditOutcome.DENIED,
+                    "policy_sensitive": grievance.policy_sensitive,
+                    "policy_identity_hiding": grievance.policy_identity_hiding,
+                    "has_grievance": True,
+                    "metadata": {
+                        "from_status": grievance.status,
+                        "outcome_reason": "grievance_not_assigned_or_ineligible",
+                    },
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
+                )
 
-            db.add(
-                GrievanceStatusHistory(
-                    grievance_id=grievance.grievance_id,
-                    from_status=previous_status,
-                    to_status=GrievanceStatus.RESOLVED.value,
-                    actor_type=HistoryActorType.OFFICER.value,
+            now = utc_now()
+            previous_status = grievance.status
+
+            if payload.target_status == OfficerTransitionAction.IN_PROGRESS:
+                if previous_status != GrievanceStatus.ASSIGNED.value:
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                        "actor_type": AuditActorType.OFFICER,
+                        "actor_user_id": live_officer.user_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "assignment_id": active_assignment.assignment_id,
+                            "from_status": previous_status,
+                            "outcome_reason": "invalid_status_transition",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot transition grievance from '{previous_status}' to IN_PROGRESS.",
+                    )
+                grievance.status = GrievanceStatus.IN_PROGRESS.value
+                grievance.updated_at = now
+                db.add(
+                    GrievanceStatusHistory(
+                        grievance_id=grievance.grievance_id,
+                        from_status=previous_status,
+                        to_status=GrievanceStatus.IN_PROGRESS.value,
+                        actor_type=HistoryActorType.OFFICER.value,
+                        actor_user_id=live_officer.user_id,
+                        citizen_summary=payload.citizen_summary
+                        or "Department officer has begun working on your grievance.",
+                        internal_note=payload.internal_note,
+                        outcome_summary=None,
+                        outcome_actor=None,
+                        outcome_at=None,
+                        created_at=now,
+                    )
+                )
+                add_success_audit(
+                    db,
+                    action=AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                    actor_type=AuditActorType.OFFICER,
                     actor_user_id=live_officer.user_id,
-                    citizen_summary=payload.citizen_summary
-                    or "Grievance has been marked resolved; awaiting citizen confirmation.",
-                    internal_note=payload.internal_note,
-                    outcome_summary=payload.resolution_summary,
-                    outcome_actor=ResolutionActor.HUMAN_OFFICER.value,
-                    outcome_at=now,
+                    resource_type=AuditResourceType.GRIEVANCE,
+                    resource_id=grievance.grievance_id,
+                    policy_sensitive=grievance.policy_sensitive,
+                    policy_identity_hiding=grievance.policy_identity_hiding,
+                    has_grievance=True,
                     created_at=now,
+                    metadata={
+                        "assignment_id": active_assignment.assignment_id,
+                        "from_status": previous_status,
+                        "to_status": GrievanceStatus.IN_PROGRESS.value,
+                        "resolution_actor": None,
+                        "outcome_reason": "transitioned_in_progress",
+                    },
                 )
-            )
-            returned_assignment = None
+                returned_assignment: GrievanceAssignment | None = active_assignment
+            else:
+                if previous_status not in (
+                    GrievanceStatus.ASSIGNED.value,
+                    GrievanceStatus.IN_PROGRESS.value,
+                ):
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                        "actor_type": AuditActorType.OFFICER,
+                        "actor_user_id": live_officer.user_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "assignment_id": active_assignment.assignment_id,
+                            "from_status": previous_status,
+                            "outcome_reason": "invalid_status_transition",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot transition grievance from '{previous_status}' to RESOLVED.",
+                    )
+                assert payload.resolution_summary is not None
+                active_assignment.is_active = False
+                active_assignment.ended_at = now
+                active_assignment.ended_by_user_id = live_officer.user_id
+                active_assignment.ended_reason = AssignmentEndedReason.RESOLVED.value
 
-        db.commit()
-        db.refresh(grievance)
-        return (
-            grievance,
-            returned_assignment,
-            _load_grievance_history(db, grievance.grievance_id),
-        )
+                grievance.status = GrievanceStatus.RESOLVED.value
+                grievance.resolution_summary = payload.resolution_summary
+                grievance.resolution_actor = ResolutionActor.HUMAN_OFFICER.value
+                grievance.ai_auto_closed = False
+                grievance.resolved_at = now
+                grievance.closed_at = None
+                grievance.updated_at = now
+
+                db.add(
+                    GrievanceStatusHistory(
+                        grievance_id=grievance.grievance_id,
+                        from_status=previous_status,
+                        to_status=GrievanceStatus.RESOLVED.value,
+                        actor_type=HistoryActorType.OFFICER.value,
+                        actor_user_id=live_officer.user_id,
+                        citizen_summary=payload.citizen_summary
+                        or "Grievance has been marked resolved; awaiting citizen confirmation.",
+                        internal_note=payload.internal_note,
+                        outcome_summary=payload.resolution_summary,
+                        outcome_actor=ResolutionActor.HUMAN_OFFICER.value,
+                        outcome_at=now,
+                        created_at=now,
+                    )
+                )
+                add_success_audit(
+                    db,
+                    action=AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                    actor_type=AuditActorType.OFFICER,
+                    actor_user_id=live_officer.user_id,
+                    resource_type=AuditResourceType.GRIEVANCE,
+                    resource_id=grievance.grievance_id,
+                    policy_sensitive=grievance.policy_sensitive,
+                    policy_identity_hiding=grievance.policy_identity_hiding,
+                    has_grievance=True,
+                    created_at=now,
+                    metadata={
+                        "assignment_id": active_assignment.assignment_id,
+                        "from_status": previous_status,
+                        "to_status": GrievanceStatus.RESOLVED.value,
+                        "resolution_actor": ResolutionActor.HUMAN_OFFICER.value,
+                        "outcome_reason": "resolved",
+                    },
+                )
+                returned_assignment = None
+
+            db_error_audit = {
+                "action": AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                "actor_type": AuditActorType.OFFICER,
+                "actor_user_id": live_officer.user_id,
+                "resource_type": AuditResourceType.GRIEVANCE,
+                "resource_id": grievance.grievance_id,
+                "outcome": AuditOutcome.FAILURE,
+                "policy_sensitive": grievance.policy_sensitive,
+                "policy_identity_hiding": grievance.policy_identity_hiding,
+                "has_grievance": True,
+                "metadata": {
+                    "assignment_id": active_assignment.assignment_id,
+                    "from_status": previous_status,
+                    "outcome_reason": "db_error",
+                },
+            }
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raise
+            db.refresh(grievance)
+            return (
+                grievance,
+                returned_assignment,
+                _load_grievance_history(db, grievance.grievance_id),
+            )
+    except HTTPException:
+        if failure_audit is not None:
+            record_business_failure_audit(db, **failure_audit)
+        raise
+    except IntegrityError:
+        if db_error_audit is not None:
+            record_business_failure_audit(db, **db_error_audit)
+        raise
 
 
 def citizen_confirm_resolution(
@@ -613,58 +1276,145 @@ def citizen_confirm_resolution(
     """Allow owning citizen to confirm a RESOLVED grievance, transitioning it to CLOSED."""
     cleaned_gid = normalize_grievance_id(grievance_id)
     citizen_id = citizen.user_id
+    expected_tv = citizen.token_version
+    failure_audit: dict[str, Any] | None = None
+    db_error_audit: dict[str, Any] | None = None
 
-    with _lock_ctx(db):
-        _discard_clean_read_tx(db)
+    try:
+        with _lock_ctx(db):
+            _discard_clean_read_tx(db)
 
-        locked_users = _lock_users(db, [citizen_id])
-        live_citizen = locked_users.get(citizen_id)
-        if (
-            live_citizen is None
-            or live_citizen.role != UserRole.CITIZEN.value
-            or not live_citizen.is_active
-        ):
-            raise _unauthorized()
+            locked_users = _lock_users(db, [citizen_id])
+            live_citizen = locked_users.get(citizen_id)
+            if (
+                live_citizen is None
+                or live_citizen.role != UserRole.CITIZEN.value
+                or not live_citizen.is_active
+                or live_citizen.token_version != expected_tv
+            ):
+                failure_audit = _auth_fail_dict(
+                    live_user=live_citizen,
+                    user_id=citizen_id,
+                    route_name="confirm_grievance_resolution_endpoint",
+                    expected_role=UserRole.CITIZEN.value,
+                )
+                db.rollback()
+                raise _unauthorized()
 
-        grievance = _lock_grievance(db, cleaned_gid)
-        if grievance is None or grievance.citizen_user_id != live_citizen.user_id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Grievance not found.",
+            grievance = _lock_grievance(db, cleaned_gid)
+            if grievance is None or grievance.citizen_user_id != live_citizen.user_id:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_RESOLUTION_CONFIRMED,
+                    "actor_type": AuditActorType.CITIZEN,
+                    "actor_user_id": live_citizen.user_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": cleaned_gid,
+                    "outcome": AuditOutcome.DENIED if grievance is not None else AuditOutcome.FAILURE,
+                    "policy_sensitive": grievance.policy_sensitive if grievance else False,
+                    "policy_identity_hiding": (
+                        grievance.policy_identity_hiding if grievance else False
+                    ),
+                    "has_grievance": grievance is not None,
+                    "metadata": {"outcome_reason": "grievance_not_found"},
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
+                )
+
+            _lock_active_assignments(db, grievance.grievance_id)
+
+            if grievance.status != GrievanceStatus.RESOLVED.value:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_RESOLUTION_CONFIRMED,
+                    "actor_type": AuditActorType.CITIZEN,
+                    "actor_user_id": live_citizen.user_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": grievance.grievance_id,
+                    "outcome": AuditOutcome.FAILURE,
+                    "policy_sensitive": grievance.policy_sensitive,
+                    "policy_identity_hiding": grievance.policy_identity_hiding,
+                    "has_grievance": True,
+                    "metadata": {
+                        "from_status": grievance.status,
+                        "outcome_reason": "invalid_status_transition",
+                    },
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot confirm resolution while grievance status is '{grievance.status}'.",
+                )
+
+            now = utc_now()
+            grievance.status = GrievanceStatus.CLOSED.value
+            grievance.closed_at = now
+            grievance.updated_at = now
+
+            db.add(
+                GrievanceStatusHistory(
+                    grievance_id=grievance.grievance_id,
+                    from_status=GrievanceStatus.RESOLVED.value,
+                    to_status=GrievanceStatus.CLOSED.value,
+                    actor_type=HistoryActorType.CITIZEN.value,
+                    actor_user_id=live_citizen.user_id,
+                    citizen_summary=payload.citizen_summary
+                    or "Resolution confirmed by citizen.",
+                    internal_note=None,
+                    outcome_summary=None,
+                    outcome_actor=None,
+                    outcome_at=None,
+                    created_at=now,
+                )
             )
-
-        _lock_active_assignments(db, grievance.grievance_id)
-
-        if grievance.status != GrievanceStatus.RESOLVED.value:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot confirm resolution while grievance status is '{grievance.status}'.",
-            )
-
-        now = utc_now()
-        grievance.status = GrievanceStatus.CLOSED.value
-        grievance.closed_at = now
-        grievance.updated_at = now
-
-        db.add(
-            GrievanceStatusHistory(
-                grievance_id=grievance.grievance_id,
-                from_status=GrievanceStatus.RESOLVED.value,
-                to_status=GrievanceStatus.CLOSED.value,
-                actor_type=HistoryActorType.CITIZEN.value,
+            add_success_audit(
+                db,
+                action=AuditAction.GRIEVANCE_RESOLUTION_CONFIRMED,
+                actor_type=AuditActorType.CITIZEN,
                 actor_user_id=live_citizen.user_id,
-                citizen_summary=payload.citizen_summary
-                or "Resolution confirmed by citizen.",
-                internal_note=None,
-                outcome_summary=None,
-                outcome_actor=None,
-                outcome_at=None,
+                resource_type=AuditResourceType.GRIEVANCE,
+                resource_id=grievance.grievance_id,
+                policy_sensitive=grievance.policy_sensitive,
+                policy_identity_hiding=grievance.policy_identity_hiding,
+                has_grievance=True,
                 created_at=now,
+                metadata={
+                    "from_status": GrievanceStatus.RESOLVED.value,
+                    "to_status": GrievanceStatus.CLOSED.value,
+                    "outcome_reason": "closed_by_citizen",
+                },
             )
-        )
-        db.commit()
-        db.refresh(grievance)
-        return grievance
+            db_error_audit = {
+                "action": AuditAction.GRIEVANCE_RESOLUTION_CONFIRMED,
+                "actor_type": AuditActorType.CITIZEN,
+                "actor_user_id": live_citizen.user_id,
+                "resource_type": AuditResourceType.GRIEVANCE,
+                "resource_id": grievance.grievance_id,
+                "outcome": AuditOutcome.FAILURE,
+                "policy_sensitive": grievance.policy_sensitive,
+                "policy_identity_hiding": grievance.policy_identity_hiding,
+                "has_grievance": True,
+                "metadata": {
+                    "from_status": GrievanceStatus.RESOLVED.value,
+                    "outcome_reason": "db_error",
+                },
+            }
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raise
+            db.refresh(grievance)
+            return grievance
+    except HTTPException:
+        if failure_audit is not None:
+            record_business_failure_audit(db, **failure_audit)
+        raise
+    except IntegrityError:
+        if db_error_audit is not None:
+            record_business_failure_audit(db, **db_error_audit)
+        raise
 
 
 def citizen_dispute_grievance(
@@ -677,60 +1427,147 @@ def citizen_dispute_grievance(
     """Allow owning citizen to dispute a RESOLVED or REJECTED grievance."""
     cleaned_gid = normalize_grievance_id(grievance_id)
     citizen_id = citizen.user_id
+    expected_tv = citizen.token_version
+    failure_audit: dict[str, Any] | None = None
+    db_error_audit: dict[str, Any] | None = None
 
-    with _lock_ctx(db):
-        _discard_clean_read_tx(db)
+    try:
+        with _lock_ctx(db):
+            _discard_clean_read_tx(db)
 
-        locked_users = _lock_users(db, [citizen_id])
-        live_citizen = locked_users.get(citizen_id)
-        if (
-            live_citizen is None
-            or live_citizen.role != UserRole.CITIZEN.value
-            or not live_citizen.is_active
-        ):
-            raise _unauthorized()
+            locked_users = _lock_users(db, [citizen_id])
+            live_citizen = locked_users.get(citizen_id)
+            if (
+                live_citizen is None
+                or live_citizen.role != UserRole.CITIZEN.value
+                or not live_citizen.is_active
+                or live_citizen.token_version != expected_tv
+            ):
+                failure_audit = _auth_fail_dict(
+                    live_user=live_citizen,
+                    user_id=citizen_id,
+                    route_name="dispute_grievance_endpoint",
+                    expected_role=UserRole.CITIZEN.value,
+                )
+                db.rollback()
+                raise _unauthorized()
 
-        grievance = _lock_grievance(db, cleaned_gid)
-        if grievance is None or grievance.citizen_user_id != live_citizen.user_id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Grievance not found.",
+            grievance = _lock_grievance(db, cleaned_gid)
+            if grievance is None or grievance.citizen_user_id != live_citizen.user_id:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_DISPUTED,
+                    "actor_type": AuditActorType.CITIZEN,
+                    "actor_user_id": live_citizen.user_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": cleaned_gid,
+                    "outcome": AuditOutcome.DENIED if grievance is not None else AuditOutcome.FAILURE,
+                    "policy_sensitive": grievance.policy_sensitive if grievance else False,
+                    "policy_identity_hiding": (
+                        grievance.policy_identity_hiding if grievance else False
+                    ),
+                    "has_grievance": grievance is not None,
+                    "metadata": {"outcome_reason": "grievance_not_found"},
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
+                )
+
+            _lock_active_assignments(db, grievance.grievance_id)
+
+            previous_status = grievance.status
+            if previous_status not in (
+                GrievanceStatus.RESOLVED.value,
+                GrievanceStatus.REJECTED.value,
+            ):
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_DISPUTED,
+                    "actor_type": AuditActorType.CITIZEN,
+                    "actor_user_id": live_citizen.user_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": grievance.grievance_id,
+                    "outcome": AuditOutcome.FAILURE,
+                    "policy_sensitive": grievance.policy_sensitive,
+                    "policy_identity_hiding": grievance.policy_identity_hiding,
+                    "has_grievance": True,
+                    "metadata": {
+                        "from_status": previous_status,
+                        "outcome_reason": "invalid_status_transition",
+                    },
+                }
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot dispute grievance in status '{previous_status}'.",
+                )
+
+            now = utc_now()
+            grievance.status = GrievanceStatus.DISPUTED.value
+            grievance.updated_at = now
+
+            db.add(
+                GrievanceStatusHistory(
+                    grievance_id=grievance.grievance_id,
+                    from_status=previous_status,
+                    to_status=GrievanceStatus.DISPUTED.value,
+                    actor_type=HistoryActorType.CITIZEN.value,
+                    actor_user_id=live_citizen.user_id,
+                    citizen_summary=payload.reason,
+                    internal_note=None,
+                    outcome_summary=None,
+                    outcome_actor=None,
+                    outcome_at=None,
+                    created_at=now,
+                )
             )
-
-        _lock_active_assignments(db, grievance.grievance_id)
-
-        previous_status = grievance.status
-        if previous_status not in (
-            GrievanceStatus.RESOLVED.value,
-            GrievanceStatus.REJECTED.value,
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot dispute grievance in status '{previous_status}'.",
-            )
-
-        now = utc_now()
-        grievance.status = GrievanceStatus.DISPUTED.value
-        grievance.updated_at = now
-
-        db.add(
-            GrievanceStatusHistory(
-                grievance_id=grievance.grievance_id,
-                from_status=previous_status,
-                to_status=GrievanceStatus.DISPUTED.value,
-                actor_type=HistoryActorType.CITIZEN.value,
+            add_success_audit(
+                db,
+                action=AuditAction.GRIEVANCE_DISPUTED,
+                actor_type=AuditActorType.CITIZEN,
                 actor_user_id=live_citizen.user_id,
-                citizen_summary=payload.reason,
-                internal_note=None,
-                outcome_summary=None,
-                outcome_actor=None,
-                outcome_at=None,
+                resource_type=AuditResourceType.GRIEVANCE,
+                resource_id=grievance.grievance_id,
+                policy_sensitive=grievance.policy_sensitive,
+                policy_identity_hiding=grievance.policy_identity_hiding,
+                has_grievance=True,
                 created_at=now,
+                metadata={
+                    "from_status": previous_status,
+                    "to_status": GrievanceStatus.DISPUTED.value,
+                    "outcome_reason": "disputed_by_citizen",
+                },
             )
-        )
-        db.commit()
-        db.refresh(grievance)
-        return grievance
+            db_error_audit = {
+                "action": AuditAction.GRIEVANCE_DISPUTED,
+                "actor_type": AuditActorType.CITIZEN,
+                "actor_user_id": live_citizen.user_id,
+                "resource_type": AuditResourceType.GRIEVANCE,
+                "resource_id": grievance.grievance_id,
+                "outcome": AuditOutcome.FAILURE,
+                "policy_sensitive": grievance.policy_sensitive,
+                "policy_identity_hiding": grievance.policy_identity_hiding,
+                "has_grievance": True,
+                "metadata": {
+                    "from_status": previous_status,
+                    "outcome_reason": "db_error",
+                },
+            }
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raise
+            db.refresh(grievance)
+            return grievance
+    except HTTPException:
+        if failure_audit is not None:
+            record_business_failure_audit(db, **failure_audit)
+        raise
+    except IntegrityError:
+        if db_error_audit is not None:
+            record_business_failure_audit(db, **db_error_audit)
+        raise
 
 
 def admin_adjudicate_grievance(
@@ -743,136 +1580,274 @@ def admin_adjudicate_grievance(
     """Execute Admin REOPEN, CLOSE, or REJECT adjudication preserving original outcome history."""
     cleaned_gid = normalize_grievance_id(grievance_id)
     acting_admin_id = acting_admin.user_id
+    expected_tv = acting_admin.token_version
+    failure_audit: dict[str, Any] | None = None
+    db_error_audit: dict[str, Any] | None = None
 
-    with _lock_ctx(db):
-        _discard_clean_read_tx(db)
+    try:
+        with _lock_ctx(db):
+            _discard_clean_read_tx(db)
 
-        # 1. Lock user
-        locked_users = _lock_users(db, [acting_admin_id])
-        live_admin = locked_users.get(acting_admin_id)
-        if live_admin is None or live_admin.role != UserRole.ADMIN.value or not live_admin.is_active:
-            raise _unauthorized()
-
-        # 2. Lock grievance
-        grievance = _lock_grievance(db, cleaned_gid)
-        if grievance is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Grievance not found.",
-            )
-
-        # 3. Lock active assignments
-        active_assignments = _lock_active_assignments(db, grievance.grievance_id)
-        now = utc_now()
-        previous_status = grievance.status
-
-        if payload.action == AdminAdjudicateAction.REOPEN:
-            if previous_status != GrievanceStatus.DISPUTED.value:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot reopen grievance from status '{previous_status}'.",
-                )
-            for active in active_assignments:
-                active.is_active = False
-                active.ended_at = now
-                active.ended_by_user_id = acting_admin_id
-                active.ended_reason = AssignmentEndedReason.DISPUTE_REOPENED.value
-
-            grievance.status = GrievanceStatus.REOPENED.value
-            grievance.reopened_count += 1
-            grievance.resolution_summary = None
-            grievance.resolution_actor = None
-            grievance.resolved_at = None
-            grievance.closed_at = None
-            grievance.ai_auto_closed = False
-            grievance.updated_at = now
-
-            db.add(
-                GrievanceStatusHistory(
-                    grievance_id=grievance.grievance_id,
-                    from_status=previous_status,
-                    to_status=GrievanceStatus.REOPENED.value,
-                    actor_type=HistoryActorType.ADMIN.value,
-                    actor_user_id=acting_admin_id,
-                    citizen_summary=payload.citizen_summary,
-                    internal_note=payload.internal_note,
-                    outcome_summary=None,
-                    outcome_actor=None,
-                    outcome_at=None,
-                    created_at=now,
-                )
-            )
-        elif payload.action == AdminAdjudicateAction.CLOSE:
-            if previous_status not in (
-                GrievanceStatus.RESOLVED.value,
-                GrievanceStatus.DISPUTED.value,
+            # 1. Lock user
+            locked_users = _lock_users(db, [acting_admin_id])
+            live_admin = locked_users.get(acting_admin_id)
+            if (
+                live_admin is None
+                or live_admin.role != UserRole.ADMIN.value
+                or not live_admin.is_active
+                or live_admin.token_version != expected_tv
             ):
+                failure_audit = _auth_fail_dict(
+                    live_user=live_admin,
+                    user_id=acting_admin_id,
+                    route_name="admin_adjudicate_grievance_endpoint",
+                    expected_role=UserRole.ADMIN.value,
+                )
+                db.rollback()
+                raise _unauthorized()
+
+            # 2. Lock grievance
+            grievance = _lock_grievance(db, cleaned_gid)
+            if grievance is None:
+                failure_audit = {
+                    "action": AuditAction.GRIEVANCE_ADJUDICATED,
+                    "actor_type": AuditActorType.ADMIN,
+                    "actor_user_id": acting_admin_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": cleaned_gid,
+                    "outcome": AuditOutcome.FAILURE,
+                    "has_grievance": False,
+                    "metadata": {
+                        "action": payload.action.value,
+                        "outcome_reason": "grievance_not_found",
+                    },
+                }
+                db.rollback()
                 raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot close grievance from status '{previous_status}'.",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Grievance not found.",
                 )
-            # Preserve original resolution_summary, resolution_actor, and resolved_at
-            # (including resolved_at=None when upholding an originally REJECTED grievance).
-            grievance.status = GrievanceStatus.CLOSED.value
-            grievance.closed_at = now
-            grievance.updated_at = now
 
-            db.add(
-                GrievanceStatusHistory(
-                    grievance_id=grievance.grievance_id,
-                    from_status=previous_status,
-                    to_status=GrievanceStatus.CLOSED.value,
-                    actor_type=HistoryActorType.ADMIN.value,
-                    actor_user_id=acting_admin_id,
-                    citizen_summary=payload.citizen_summary,
-                    internal_note=payload.internal_note,
-                    outcome_summary=None,
-                    outcome_actor=None,
-                    outcome_at=None,
-                    created_at=now,
+            # 3. Lock active assignments
+            active_assignments = _lock_active_assignments(db, grievance.grievance_id)
+            now = utc_now()
+            previous_status = grievance.status
+            ended_assignment_id: str | None = None
+
+            if payload.action == AdminAdjudicateAction.REOPEN:
+                if previous_status != GrievanceStatus.DISPUTED.value:
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_ADJUDICATED,
+                        "actor_type": AuditActorType.ADMIN,
+                        "actor_user_id": acting_admin_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "action": payload.action.value,
+                            "from_status": previous_status,
+                            "outcome_reason": "invalid_status_transition",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot reopen grievance from status '{previous_status}'.",
+                    )
+                if active_assignments:
+                    ended_assignment_id = active_assignments[0].assignment_id
+                for active in active_assignments:
+                    active.is_active = False
+                    active.ended_at = now
+                    active.ended_by_user_id = acting_admin_id
+                    active.ended_reason = AssignmentEndedReason.DISPUTE_REOPENED.value
+
+                grievance.status = GrievanceStatus.REOPENED.value
+                grievance.reopened_count += 1
+                grievance.resolution_summary = None
+                grievance.resolution_actor = None
+                grievance.resolved_at = None
+                grievance.closed_at = None
+                grievance.ai_auto_closed = False
+                grievance.updated_at = now
+
+                db.add(
+                    GrievanceStatusHistory(
+                        grievance_id=grievance.grievance_id,
+                        from_status=previous_status,
+                        to_status=GrievanceStatus.REOPENED.value,
+                        actor_type=HistoryActorType.ADMIN.value,
+                        actor_user_id=acting_admin_id,
+                        citizen_summary=payload.citizen_summary,
+                        internal_note=payload.internal_note,
+                        outcome_summary=None,
+                        outcome_actor=None,
+                        outcome_at=None,
+                        created_at=now,
+                    )
                 )
+                outcome_reason = "reopened"
+            elif payload.action == AdminAdjudicateAction.CLOSE:
+                if previous_status not in (
+                    GrievanceStatus.RESOLVED.value,
+                    GrievanceStatus.DISPUTED.value,
+                ):
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_ADJUDICATED,
+                        "actor_type": AuditActorType.ADMIN,
+                        "actor_user_id": acting_admin_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "action": payload.action.value,
+                            "from_status": previous_status,
+                            "outcome_reason": "invalid_status_transition",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot close grievance from status '{previous_status}'.",
+                    )
+                # Preserve original resolution_summary, resolution_actor, and resolved_at
+                # (including resolved_at=None when upholding an originally REJECTED grievance).
+                grievance.status = GrievanceStatus.CLOSED.value
+                grievance.closed_at = now
+                grievance.updated_at = now
+
+                db.add(
+                    GrievanceStatusHistory(
+                        grievance_id=grievance.grievance_id,
+                        from_status=previous_status,
+                        to_status=GrievanceStatus.CLOSED.value,
+                        actor_type=HistoryActorType.ADMIN.value,
+                        actor_user_id=acting_admin_id,
+                        citizen_summary=payload.citizen_summary,
+                        internal_note=payload.internal_note,
+                        outcome_summary=None,
+                        outcome_actor=None,
+                        outcome_at=None,
+                        created_at=now,
+                    )
+                )
+                outcome_reason = "closed"
+            else:
+                if previous_status not in _REJECTABLE_STATUSES:
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_ADJUDICATED,
+                        "actor_type": AuditActorType.ADMIN,
+                        "actor_user_id": acting_admin_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "action": payload.action.value,
+                            "from_status": previous_status,
+                            "outcome_reason": "invalid_status_transition",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot reject grievance from status '{previous_status}'.",
+                    )
+                assert payload.rejection_reason is not None
+                if active_assignments:
+                    ended_assignment_id = active_assignments[0].assignment_id
+                for active in active_assignments:
+                    active.is_active = False
+                    active.ended_at = now
+                    active.ended_by_user_id = acting_admin_id
+                    active.ended_reason = AssignmentEndedReason.REJECTED.value
+
+                grievance.status = GrievanceStatus.REJECTED.value
+                grievance.resolution_summary = payload.rejection_reason
+                grievance.resolution_actor = ResolutionActor.ADMIN_SUPERVISOR.value
+                grievance.ai_auto_closed = False
+                grievance.resolved_at = None
+                grievance.closed_at = None
+                grievance.updated_at = now
+
+                db.add(
+                    GrievanceStatusHistory(
+                        grievance_id=grievance.grievance_id,
+                        from_status=previous_status,
+                        to_status=GrievanceStatus.REJECTED.value,
+                        actor_type=HistoryActorType.ADMIN.value,
+                        actor_user_id=acting_admin_id,
+                        citizen_summary=payload.citizen_summary,
+                        internal_note=payload.internal_note,
+                        outcome_summary=payload.rejection_reason,
+                        outcome_actor=ResolutionActor.ADMIN_SUPERVISOR.value,
+                        outcome_at=None,
+                        created_at=now,
+                    )
+                )
+                outcome_reason = "rejected"
+
+            add_success_audit(
+                db,
+                action=AuditAction.GRIEVANCE_ADJUDICATED,
+                actor_type=AuditActorType.ADMIN,
+                actor_user_id=acting_admin_id,
+                resource_type=AuditResourceType.GRIEVANCE,
+                resource_id=grievance.grievance_id,
+                policy_sensitive=grievance.policy_sensitive,
+                policy_identity_hiding=grievance.policy_identity_hiding,
+                has_grievance=True,
+                created_at=now,
+                metadata={
+                    "action": payload.action.value,
+                    "from_status": previous_status,
+                    "to_status": grievance.status,
+                    "reopened_count": grievance.reopened_count,
+                    "ended_assignment_id": ended_assignment_id,
+                    "outcome_reason": outcome_reason,
+                },
             )
-        else:
-            if previous_status not in _REJECTABLE_STATUSES:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot reject grievance from status '{previous_status}'.",
-                )
-            assert payload.rejection_reason is not None
-            for active in active_assignments:
-                active.is_active = False
-                active.ended_at = now
-                active.ended_by_user_id = acting_admin_id
-                active.ended_reason = AssignmentEndedReason.REJECTED.value
+            db_error_audit = {
+                "action": AuditAction.GRIEVANCE_ADJUDICATED,
+                "actor_type": AuditActorType.ADMIN,
+                "actor_user_id": acting_admin_id,
+                "resource_type": AuditResourceType.GRIEVANCE,
+                "resource_id": grievance.grievance_id,
+                "outcome": AuditOutcome.FAILURE,
+                "policy_sensitive": grievance.policy_sensitive,
+                "policy_identity_hiding": grievance.policy_identity_hiding,
+                "has_grievance": True,
+                "metadata": {
+                    "action": payload.action.value,
+                    "from_status": previous_status,
+                    "outcome_reason": "db_error",
+                },
+            }
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raise
 
-            grievance.status = GrievanceStatus.REJECTED.value
-            grievance.resolution_summary = payload.rejection_reason
-            grievance.resolution_actor = ResolutionActor.ADMIN_SUPERVISOR.value
-            grievance.ai_auto_closed = False
-            grievance.resolved_at = None
-            grievance.closed_at = None
-            grievance.updated_at = now
-
-            db.add(
-                GrievanceStatusHistory(
-                    grievance_id=grievance.grievance_id,
-                    from_status=previous_status,
-                    to_status=GrievanceStatus.REJECTED.value,
-                    actor_type=HistoryActorType.ADMIN.value,
-                    actor_user_id=acting_admin_id,
-                    citizen_summary=payload.citizen_summary,
-                    internal_note=payload.internal_note,
-                    outcome_summary=payload.rejection_reason,
-                    outcome_actor=ResolutionActor.ADMIN_SUPERVISOR.value,
-                    outcome_at=None,
-                    created_at=now,
-                )
+            db.refresh(grievance)
+            return (
+                grievance,
+                _load_grievance_assignments(db, grievance.grievance_id),
+                _load_grievance_history(db, grievance.grievance_id),
             )
-
-        db.commit()
-        db.refresh(grievance)
-        return (
-            grievance,
-            _load_grievance_assignments(db, grievance.grievance_id),
-            _load_grievance_history(db, grievance.grievance_id),
-        )
+    except HTTPException:
+        if failure_audit is not None:
+            record_business_failure_audit(db, **failure_audit)
+        raise
+    except IntegrityError:
+        if db_error_audit is not None:
+            record_business_failure_audit(db, **db_error_audit)
+        raise

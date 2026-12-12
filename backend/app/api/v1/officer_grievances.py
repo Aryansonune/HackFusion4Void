@@ -52,16 +52,11 @@ def get_officer_grievance_detail_endpoint(
     current_officer: User = Depends(require_roles(UserRole.OFFICER)),
     db: Session = Depends(get_db),
 ) -> OfficerGrievanceDetailResponse:
-    """Retrieve one assigned grievance detail with identity masking when enabled."""
-    grievance, active_assignment, history = get_officer_assigned_grievance_detail(
+    """Retrieve one assigned grievance detail DTO with fail-closed audit when protected."""
+    return get_officer_assigned_grievance_detail(
         db,
         officer=current_officer,
         grievance_id=grievance_id,
-    )
-    return build_officer_detail_response(
-        grievance=grievance,
-        active_assignment=active_assignment,
-        history=history,
     )
 
 

@@ -1,5 +1,14 @@
 """ORM models package."""
 
+from app.models.audit_log import (
+    AuditAction,
+    AuditActorType,
+    AuditAgentName,
+    AuditLog,
+    AuditOutcome,
+    AuditResourceType,
+    AuditRetentionClass,
+)
 from app.models.category_master import GrievanceCategoryMaster
 from app.models.department import DepartmentDirectory
 from app.models.grievance import (
@@ -24,6 +33,13 @@ from app.models.user import User, UserRole
 __all__ = [
     "AssignmentActorType",
     "AssignmentEndedReason",
+    "AuditAction",
+    "AuditActorType",
+    "AuditAgentName",
+    "AuditLog",
+    "AuditOutcome",
+    "AuditResourceType",
+    "AuditRetentionClass",
     "DepartmentDirectory",
     "Grievance",
     "GrievanceAssignment",

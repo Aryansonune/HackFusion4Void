@@ -4,7 +4,17 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
-from app.core.rate_limit import enforce_login_rate_limit, enforce_register_rate_limit
+from app.core.rate_limit import (
+    RateLimitExceededError,
+    enforce_login_rate_limit,
+    enforce_register_rate_limit,
+)
+from app.models.audit_log import (
+    AuditAction,
+    AuditActorType,
+    AuditOutcome,
+    AuditResourceType,
+)
 from app.models.user import User
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -14,6 +24,7 @@ from app.schemas.auth import (
     TokenResponse,
     UserPublicResponse,
 )
+from app.services.audit_service import record_security_audit_event
 from app.services.auth_service import (
     authenticate_user,
     change_user_password,
@@ -34,7 +45,21 @@ def register_citizen_endpoint(
     db: Session = Depends(get_db),
 ) -> UserPublicResponse:
     """Register a new CITIZEN account; elevated roles cannot be requested here."""
-    enforce_register_rate_limit(request)
+    try:
+        enforce_register_rate_limit(request)
+    except RateLimitExceededError as exc:
+        if exc.should_audit_block:
+            record_security_audit_event(
+                db,
+                action=AuditAction.AUTH_CITIZEN_REGISTERED,
+                actor_type=AuditActorType.ANONYMOUS,
+                actor_user_id=None,
+                resource_type=AuditResourceType.AUTH,
+                resource_id=None,
+                outcome=AuditOutcome.DENIED,
+                metadata={"outcome_reason": "rate_limited"},
+            )
+        raise
     user = register_citizen(db, payload)
     return UserPublicResponse.model_validate(user)
 
@@ -46,7 +71,21 @@ def login_endpoint(
     db: Session = Depends(get_db),
 ) -> TokenResponse:
     """Authenticate email/password credentials and return a signed JWT access token."""
-    enforce_login_rate_limit(request, payload.email)
+    try:
+        enforce_login_rate_limit(request, payload.email)
+    except RateLimitExceededError as exc:
+        if exc.should_audit_block:
+            record_security_audit_event(
+                db,
+                action=AuditAction.AUTH_LOGIN,
+                actor_type=AuditActorType.ANONYMOUS,
+                actor_user_id=None,
+                resource_type=AuditResourceType.AUTH,
+                resource_id=None,
+                outcome=AuditOutcome.DENIED,
+                metadata={"outcome_reason": "rate_limited"},
+            )
+        raise
     user, access_token, expires_in = authenticate_user(
         db,
         email=payload.email,

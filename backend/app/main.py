@@ -1,4 +1,4 @@
-"""FastAPI application entry point with health check and Phase 3 Increment 1 auth routers."""
+"""FastAPI application entry point with correlation middleware and Phase 3 API routers."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.deps import dispose_cached_engines
+from app.api.v1.admin_audit_logs import router as admin_audit_logs_router
 from app.api.v1.admin_grievances import router as admin_grievances_router
 from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.auth import router as auth_router
@@ -16,6 +17,7 @@ from app.api.v1.departments import router as departments_router
 from app.api.v1.grievances import router as grievances_router
 from app.api.v1.officer_grievances import router as officer_grievances_router
 from app.config import settings
+from app.core.correlation import CorrelationIdMiddleware
 from app.core.security import Argon2ConcurrencyExceededError
 
 
@@ -40,7 +42,9 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+    expose_headers=["X-Request-ID"],
 )
+app.add_middleware(CorrelationIdMiddleware)
 
 
 @app.exception_handler(Argon2ConcurrencyExceededError)
@@ -63,6 +67,7 @@ app.include_router(departments_router)
 app.include_router(grievances_router)
 app.include_router(officer_grievances_router)
 app.include_router(admin_grievances_router)
+app.include_router(admin_audit_logs_router)
 
 
 @app.get("/health", tags=["health"])

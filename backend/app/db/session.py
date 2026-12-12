@@ -1,9 +1,21 @@
 """Lazy SQLAlchemy engine and session creation (no connection at import time)."""
 
+from contextlib import nullcontext
+import threading
+
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
+
+# Non-reentrant lock serializing SQLite writes in single-process tests and local dev.
+# PostgreSQL relies on row-level SELECT ... FOR UPDATE and MVCC instead.
+sqlite_write_lock = threading.Lock()
+
+
+def sqlite_write_ctx(db: Session):
+    """Return the process-local serialization lock only when bound to SQLite."""
+    return sqlite_write_lock if db.get_bind().dialect.name == "sqlite" else nullcontext()
 
 
 def require_database_url(database_url: str | None = None) -> str:

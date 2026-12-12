@@ -203,7 +203,7 @@ class AdminAdjudicateRequest(BaseModel):
 class GrievanceAssignmentResponse(BaseModel):
     """Immutable-provenance assignment record."""
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, frozen=True)
 
     assignment_id: str
     grievance_id: str
@@ -243,6 +243,8 @@ class CitizenHistoryListResponse(BaseModel):
 
 class InternalHistoryEntryResponse(BaseModel):
     """Officer/Admin status history entry masking citizen identity when identity_hiding applies."""
+
+    model_config = ConfigDict(frozen=True)
 
     history_id: str
     from_status: GrievanceStatus | None
@@ -309,6 +311,8 @@ class AdminGrievanceListResponse(BaseModel):
 class OfficerGrievanceDetailResponse(BaseModel):
     """Assigned officer grievance detail with identity masking when identity_hiding is enabled."""
 
+    model_config = ConfigDict(frozen=True)
+
     grievance_id: str
     citizen_user_id: str | None
     category_id: str
@@ -348,6 +352,8 @@ class OfficerGrievanceDetailResponse(BaseModel):
 
 class AdminGrievanceDetailResponse(OfficerGrievanceDetailResponse):
     """Admin operational grievance detail preserving full assignment provenance and identity masking."""
+
+    model_config = ConfigDict(frozen=True)
 
     assignments: list[GrievanceAssignmentResponse]
 

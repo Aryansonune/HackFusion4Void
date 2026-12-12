@@ -58,18 +58,14 @@ def list_admin_grievances_endpoint(
 @router.get("/{grievance_id}", response_model=AdminGrievanceDetailResponse)
 def get_admin_grievance_detail_endpoint(
     grievance_id: str = Path(..., min_length=1, max_length=64),
-    _admin: User = Depends(require_roles(UserRole.ADMIN)),
+    acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
     db: Session = Depends(get_db),
 ) -> AdminGrievanceDetailResponse:
-    """Retrieve operational detail, assignment provenance, and masked history when identity-hiding."""
-    grievance, assignments, history = get_admin_grievance_detail(
+    """Retrieve operational detail DTO with fail-closed audit when protected."""
+    return get_admin_grievance_detail(
         db,
+        acting_admin=acting_admin,
         grievance_id=grievance_id,
-    )
-    return build_admin_detail_response(
-        grievance=grievance,
-        assignments=assignments,
-        history=history,
     )
 
 
