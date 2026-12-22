@@ -28,6 +28,14 @@ from app.models.grievance_status_history import (
     GrievanceStatusHistory,
     HistoryActorType,
 )
+from app.models.intake_draft import (
+    IntakeDraft,
+    IntakeDraftStatus,
+    IntakeModality,
+    IntakeTurn,
+    IntakeTurnRole,
+    IntakeUrgencyLevel,
+)
 from app.models.user import User, UserRole
 
 __all__ = [
@@ -49,6 +57,12 @@ __all__ = [
     "GrievanceStatus",
     "GrievanceStatusHistory",
     "HistoryActorType",
+    "IntakeDraft",
+    "IntakeDraftStatus",
+    "IntakeModality",
+    "IntakeTurn",
+    "IntakeTurnRole",
+    "IntakeUrgencyLevel",
     "MockGrievanceHistory",
     "ResolutionActor",
     "User",

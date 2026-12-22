@@ -39,6 +39,35 @@ class Settings(BaseSettings):
     audit_log_protected_retention_days: int = Field(default=2555, ge=365, le=3650)
     approved_audit_model_names: list[str] = []
 
+    # Centralized Phase 4 AI Core configuration (provider-independent, fail-closed model allowlist).
+    ai_provider: str = Field(default="gemini")
+    gemini_api_key: str | None = Field(default=None, repr=False)
+    ai_default_model: str = Field(default="gemini-2.5-flash")
+    ai_approved_models: list[str] = Field(default_factory=list)
+    ai_request_timeout_seconds: float = Field(default=15.0, ge=1.0, le=120.0)
+    ai_max_retries: int = Field(default=2, ge=0, le=5)
+    ai_retry_base_delay_seconds: float = Field(default=0.25, ge=0.0, le=10.0)
+    ai_retry_max_delay_seconds: float = Field(default=2.0, ge=0.0, le=60.0)
+    ai_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    ai_max_output_tokens: int = Field(default=1024, ge=64, le=8192)
+    ai_telemetry_enabled: bool = Field(default=True)
+
+    # Phase 4.2 Multilingual & Voice Intake settings
+    speech_provider: str = Field(default="gemini")
+    speech_model_name: str = Field(default="gemini-2.5-flash")
+    speech_max_audio_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024)
+    speech_max_duration_seconds: float = Field(default=120.0, ge=5.0, le=300.0)
+    speech_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    intake_max_turns: int = Field(default=20, ge=2, le=50)
+
+    @field_validator("ai_provider", "speech_provider")
+    @classmethod
+    def validate_ai_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"gemini", "mock"}:
+            raise ValueError("Provider setting must be either 'gemini' or 'mock'.")
+        return normalized
+
     @field_validator("jwt_algorithm")
     @classmethod
     def _validate_jwt_algorithm(cls, value: str) -> str:

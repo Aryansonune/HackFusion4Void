@@ -1,0 +1,151 @@
+/** Strictly typed frontend contracts aligned with Phase 3 & Phase 4.2 FastAPI DTOs. */
+
+export type SpeechRecognitionStatus = 'DOCUMENTED' | 'EXPERIMENTAL' | 'UNSUPPORTED'
+
+export type ConfirmedLanguageCode =
+  | 'mr'
+  | 'hi'
+  | 'en'
+  | 'kn'
+  | 'te'
+  | 'bho'
+  | 'gu'
+  | 'bn'
+  | 'ta'
+  | 'fr'
+  | 'mixed'
+
+export type DetectedLanguageCode = ConfirmedLanguageCode | 'uncertain'
+
+export type IntakeDraftStatus =
+  | 'ACTIVE'
+  | 'READY_FOR_REVIEW'
+  | 'CONFIRMED_SUBMITTED'
+  | 'ABANDONED'
+
+export type IntakeUrgencyLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | 'UNCERTAIN'
+
+export interface LanguageCapabilityItem {
+  language_code: string
+  language_name: string
+  native_label: string
+  text_understanding_supported: boolean
+  speech_recognition_status: SpeechRecognitionStatus
+  notes: string
+}
+
+export interface SupportedLanguagesResponse {
+  speech_provider: string
+  items: LanguageCapabilityItem[]
+}
+
+export interface CategoryOption {
+  category_id: string
+  category: string
+  subcategory: string
+  responsible_department_id: string
+  responsible_department: string
+  sla_days: number
+  default_priority: string
+  requires_human_review: boolean
+}
+
+export interface IntakeTurn {
+  turn_id: string
+  turn_index: number
+  role: 'CITIZEN' | 'ASSISTANT'
+  input_modality: 'TEXT' | 'VOICE' | 'EDIT'
+  message_text: string
+  transcript_text: string | null
+  detected_language: string | null
+  audio_mime_type: string | null
+  audio_duration_seconds: number | null
+  speech_provider: string | null
+  created_at: string
+}
+
+export interface IntakeDraft {
+  draft_id: string
+  status: IntakeDraftStatus
+  turn_count: number
+  candidate_category_id: string | null
+  candidate_category_name: string | null
+  candidate_subcategory: string | null
+  candidate_department_name: string | null
+  candidate_requires_human_review: boolean | null
+  title: string | null
+  complaint_text: string | null
+  original_text: string
+  transcript_text: string | null
+  detected_language: string
+  language_confidence: number | null
+  language_uncertainty_reason: string | null
+  citizen_confirmed_language: ConfirmedLanguageCode | null
+  broad_location_taluka: string | null
+  broad_location_locality: string | null
+  location_district: string | null
+  location_state: string | null
+  location_uncertainty_note: string | null
+  suggested_urgency: IntakeUrgencyLevel | null
+  urgency_evidence: string | null
+  extraction_confidence: number | null
+  missing_details: string[]
+  clarification_questions: string[]
+  uncertainties: string[]
+  ready_for_confirmation: boolean
+  submitted_grievance_id: string | null
+  created_at: string
+  updated_at: string
+  confirmed_at: string | null
+  turns: IntakeTurn[]
+}
+
+export interface SubmittedGrievanceReceipt {
+  grievance_id: string
+  category_id: string
+  department_id: string
+  policy_category: string
+  policy_subcategory: string
+  policy_department_name: string
+  policy_sla_days: number
+  policy_requires_human_review: boolean
+  title: string
+  complaint_text: string
+  input_language: ConfirmedLanguageCode
+  broad_location_taluka: string
+  broad_location_locality: string
+  status: string
+  priority: string
+  created_at: string
+}
+
+export interface IntakeConfirmSubmitResponse {
+  draft: IntakeDraft
+  grievance: SubmittedGrievanceReceipt
+  is_idempotent_replay: boolean
+}
+
+export interface AuthTokenResponse {
+  access_token: string
+  token_type: string
+  expires_in: number
+  user: {
+    user_id: string
+    email: string
+    full_name: string
+    role: string
+    is_active: boolean
+  }
+}
+
+export interface IntakeDraftPatchPayload {
+  candidate_category_id?: string | null
+  title?: string | null
+  complaint_text?: string | null
+  transcript_text?: string | null
+  citizen_confirmed_language?: ConfirmedLanguageCode | null
+  broad_location_taluka?: string | null
+  broad_location_locality?: string | null
+  location_district?: string | null
+  location_state?: string | null
+}

@@ -1,6 +1,6 @@
 # Evaluation Plan
 
-> **Status:** Phase 1 Baseline. No thresholds, accuracy claims, or synthetic results are invented prior to inspecting the official Category Master dataset and running real evaluations.
+> **Status:** Phases 1–3 Committed (`6f6e676`); Phase 4.1–4.2 & Findings A–C Implemented (Uncommitted); Phase 4.3+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks; live Gemini/ASR, browser E2E, and production readiness are **NOT VERIFIED**.
 
 ## 1. Guiding Principles
 
@@ -20,3 +20,22 @@
    - Retrieval relevance (e.g., Recall@K / MRR on synthetic historical precedents) and duplicate-pair precision/recall while verifying individual grievance IDs remain preserved.
 5. **Failure Recovery & Idempotency:**
    - Verification that repeated confirmation requests produce a single grievance record and transient LLM failures transition cleanly to retryable/fallback states.
+
+## 3. Section 4.1 AI Core Verification Harnesses
+
+Section 4.1 introduces deterministic verification foundations prior to implementing downstream agents (Section 4.2+):
+
+- **Deterministic Mock Provider (`MockLLMProvider`):** Replays scripted valid JSON/Pydantic outputs, invalid structured payloads, rate-limit/timeout/unavailable errors, and auth/config errors with zero network calls or API keys for reproducible retry/backoff and failure-isolation verification.
+- **Mocked Gemini SDK Contract Tests (`GeminiLLMProvider`):** Verifies `google-genai` `Client`, millisecond timeout configuration, single-attempt SDK HTTP setting (`HttpRetryOptions(attempts=1)`), JSON `response_schema` binding, token usage accounting, HTTP status error mapping, and secret redaction.
+- **Automated Boundary Suites (`backend/tests/test_ai_foundation.py`):** Covers strict Pydantic v2 contracts, fail-closed model allowlist enforcement, EN/HI/MR PII redaction precision vs. civic-number preservation, prompt registry isolation, telemetry failure non-interference, and `AI_SYSTEM` audit-bridge persistence on migrated databases.
+
+## 4. Section 4.2 Multilingual Intake & Speech Evaluation Coverage
+
+- **Previously Reported Offline Backend Suite (`backend/tests/test_phase4_intake.py` within full `pytest --tb=short -q`):** `168` tests collected (`153 passed, 15 skipped, 0 failed, 0 errors`, with `15` opt-in PostgreSQL tests skipped when PG URL env vars are unset). Covers all 10 required languages (`mr`, `hi`, `en`, `kn`, `te`, `bho`, `gu`, `bn`, `ta`, `fr`) plus `mixed`/`uncertain`, unapproved category rejection, no-invention location checks, duplicate follow-up question filtering, draft edits, magic-byte & WAV duration audio validation, temp-file cleanup, Bhojpuri `UNSUPPORTED` ASR honesty handling, citizen ownership isolation, and atomic confirmation concurrency & rollback (**Finding A**, uncommitted).
+- **Previously Reported Live PostgreSQL Integration Suite (User-Executed on isolated `grievance_test`):** `15` tests collected, **`15 passed, 0 failed, 0 skipped`** (`13.80s`, `Exit code: 0`), including `test_pg_phase42_concurrent_intake_confirmation_atomic` (Test 15). Does not constitute production-load or stress-test verification.
+- **Previously Reported Frontend Component Suite (`frontend/src/components/IntakeWorkspace.test.tsx`):** **`7 passed`** (Vitest), `npm run build` passed, `npm run lint` passed (`0 warnings, 0 errors`), `git diff --check` passed. Covers JWT sign-in flow mocks, language capability alerts (including Bhojpuri `UNSUPPORTED` ASR), multi-turn text follow-up, voice upload + transcript editing, dirty-form save-before-confirm + failure recovery + unchanged-form skip + synchronous double-click protection (**Finding B**, uncommitted), and `CategoryOption` alignment (**Finding C**, uncommitted).
+- **Explicitly NOT VERIFIED:**
+  - Live `GEMINI_API_KEY` LLM structured extraction calls.
+  - Live Gemini ASR speech transcription calls across all supported languages and noisy real-world rural audio.
+  - Browser-based end-to-end testing (Playwright or equivalent).
+  - Production deployment readiness or multi-worker load scaling.

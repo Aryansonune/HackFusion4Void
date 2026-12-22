@@ -4,6 +4,7 @@ from datetime import timedelta
 import hashlib
 import hmac
 import json
+from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
@@ -26,10 +27,28 @@ from app.models.grievance_status_history import (
 from app.models.user import User
 from app.schemas.grievance import GrievanceCreateRequest
 from app.services.audit_service import add_success_audit, record_business_failure_audit
-from app.services.category_policy import CategoryNotFoundError, get_category_policy
+from app.services.category_policy import (
+    CategoryNotFoundError,
+    CategoryPolicy,
+    get_category_policy,
+)
 
 MAX_IDEMPOTENCY_KEY_LENGTH = 128
 MAX_GRIEVANCE_ID_LENGTH = 36
+
+
+class DeferredGrievanceFailure(Exception):
+    """Internal failure carrying an HTTPException and optional post-rollback audit metadata."""
+
+    def __init__(
+        self,
+        *,
+        http_exc: HTTPException,
+        audit_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        self.http_exc = http_exc
+        self.audit_kwargs = audit_kwargs
+        super().__init__(http_exc.detail)
 
 
 def normalize_idempotency_key(raw_key: str | None) -> str:
@@ -128,39 +147,101 @@ def _resolve_idempotency_collision(
     )
 
 
-def submit_grievance(
+def _confirmation_required_failure(
+    *,
+    citizen_id: str,
+    input_language: str,
+) -> DeferredGrievanceFailure:
+    return DeferredGrievanceFailure(
+        http_exc=HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Explicit citizen confirmation (confirm_submission=true) is required.",
+        ),
+        audit_kwargs={
+            "action": AuditAction.GRIEVANCE_SUBMITTED,
+            "actor_type": AuditActorType.CITIZEN,
+            "actor_user_id": citizen_id,
+            "resource_type": AuditResourceType.GRIEVANCE,
+            "resource_id": None,
+            "outcome": AuditOutcome.FAILURE,
+            "metadata": {
+                "input_language": input_language,
+                "outcome_reason": "confirmation_required",
+            },
+        },
+    )
+
+
+def _idempotency_conflict_failure(citizen_id: str) -> DeferredGrievanceFailure:
+    return DeferredGrievanceFailure(
+        http_exc=HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Idempotency key already used with a different request payload.",
+        ),
+        audit_kwargs={
+            "action": AuditAction.GRIEVANCE_IDEMPOTENCY_CONFLICT,
+            "actor_type": AuditActorType.CITIZEN,
+            "actor_user_id": citizen_id,
+            "resource_type": AuditResourceType.GRIEVANCE,
+            "resource_id": None,
+            "outcome": AuditOutcome.DENIED,
+            "metadata": {"outcome_reason": "payload_mismatch_409"},
+        },
+    )
+
+
+def record_grievance_integrity_failure_audit(
+    db: Session,
+    *,
+    citizen_id: str,
+    input_language: str,
+    policy: CategoryPolicy | None,
+) -> None:
+    """Persist an isolated FAILURE audit after an unexpected IntegrityError rollback."""
+    record_business_failure_audit(
+        db,
+        action=AuditAction.GRIEVANCE_SUBMITTED,
+        actor_type=AuditActorType.CITIZEN,
+        actor_user_id=citizen_id,
+        resource_type=AuditResourceType.GRIEVANCE,
+        resource_id=None,
+        outcome=AuditOutcome.FAILURE,
+        policy_sensitive=policy.sensitive if policy is not None else None,
+        policy_identity_hiding=policy.identity_hiding if policy is not None else None,
+        has_grievance=False,
+        metadata={
+            "category_id": policy.category_id if policy is not None else None,
+            "department_id": policy.responsible_department_id if policy is not None else None,
+            "input_language": input_language,
+            "outcome_reason": "integrity_error",
+        },
+    )
+
+
+def stage_grievance_submission_in_tx(
     db: Session,
     *,
     citizen: User,
-    idempotency_key: str | None,
+    cleaned_key: str,
     payload: GrievanceCreateRequest,
-) -> tuple[Grievance, bool]:
-    """Create a citizen grievance with idempotency-first ordering, policy snapshot, and audit.
+    request_hash: str | None = None,
+    policy_capture: list[CategoryPolicy] | None = None,
+) -> tuple[Grievance, bool, CategoryPolicy | None]:
+    """Validate idempotency & policy, flush grievance + history + audit in an open TX.
 
-    Returns ``(grievance, is_replay)``.
+    Callers manage locking, commit, and rollback; ``DeferredGrievanceFailure`` must be handled
+    after rolling back and exiting ``sqlite_write_ctx``.
     """
     citizen_id = citizen.user_id
     if payload.confirm_submission is not True:
-        record_business_failure_audit(
-            db,
-            action=AuditAction.GRIEVANCE_SUBMITTED,
-            actor_type=AuditActorType.CITIZEN,
-            actor_user_id=citizen_id,
-            resource_type=AuditResourceType.GRIEVANCE,
-            resource_id=None,
-            outcome=AuditOutcome.FAILURE,
-            metadata={
-                "input_language": payload.input_language.value,
-                "outcome_reason": "confirmation_required",
-            },
-        )
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Explicit citizen confirmation (confirm_submission=true) is required.",
+        raise _confirmation_required_failure(
+            citizen_id=citizen_id,
+            input_language=payload.input_language.value,
         )
 
-    cleaned_key = normalize_idempotency_key(idempotency_key)
-    request_hash = compute_grievance_request_hash(payload)
+    resolved_hash = (
+        request_hash if request_hash is not None else compute_grievance_request_hash(payload)
+    )
 
     # Check citizen-scoped idempotency BEFORE fetching current Category Master policy
     # so retries remain stable even if Category Master changes after submission.
@@ -170,33 +251,34 @@ def submit_grievance(
         idempotency_key=cleaned_key,
     )
     if existing is not None:
-        return _resolve_idempotency_collision(
-            db,
-            existing,
-            citizen_user_id=citizen_id,
-            request_hash=request_hash,
-        )
+        if hmac.compare_digest(existing.idempotency_request_hash, resolved_hash):
+            return existing, True, None
+        raise _idempotency_conflict_failure(citizen_id)
 
     try:
         policy = get_category_policy(db, payload.category_id)
     except CategoryNotFoundError as exc:
-        record_business_failure_audit(
-            db,
-            action=AuditAction.GRIEVANCE_SUBMITTED,
-            actor_type=AuditActorType.CITIZEN,
-            actor_user_id=citizen_id,
-            resource_type=AuditResourceType.GRIEVANCE,
-            resource_id=None,
-            outcome=AuditOutcome.FAILURE,
-            metadata={
-                "input_language": payload.input_language.value,
-                "outcome_reason": "unknown_category",
+        raise DeferredGrievanceFailure(
+            http_exc=HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Unknown category_id '{payload.category_id}'.",
+            ),
+            audit_kwargs={
+                "action": AuditAction.GRIEVANCE_SUBMITTED,
+                "actor_type": AuditActorType.CITIZEN,
+                "actor_user_id": citizen_id,
+                "resource_type": AuditResourceType.GRIEVANCE,
+                "resource_id": None,
+                "outcome": AuditOutcome.FAILURE,
+                "metadata": {
+                    "input_language": payload.input_language.value,
+                    "outcome_reason": "unknown_category",
+                },
             },
-        )
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Unknown category_id '{payload.category_id}'.",
         ) from exc
+
+    if policy_capture is not None:
+        policy_capture.append(policy)
 
     initial_status = (
         GrievanceStatus.UNDER_HUMAN_REVIEW
@@ -241,57 +323,100 @@ def submit_grievance(
         resolved_at=None,
         closed_at=None,
         idempotency_key=cleaned_key,
-        idempotency_request_hash=request_hash,
+        idempotency_request_hash=resolved_hash,
     )
+
+    db.add(grievance)
+    db.flush()
+    initial_summary = (
+        "Grievance submitted and routed for human review."
+        if initial_status == GrievanceStatus.UNDER_HUMAN_REVIEW
+        else "Grievance submitted and confirmed by citizen."
+    )
+    db.add(
+        GrievanceStatusHistory(
+            grievance_id=grievance.grievance_id,
+            from_status=None,
+            to_status=initial_status.value,
+            actor_type=HistoryActorType.CITIZEN.value,
+            actor_user_id=citizen_id,
+            citizen_summary=initial_summary,
+            internal_note=None,
+            outcome_summary=None,
+            outcome_actor=None,
+            outcome_at=None,
+            created_at=submitted_at,
+        )
+    )
+    add_success_audit(
+        db,
+        action=AuditAction.GRIEVANCE_SUBMITTED,
+        actor_type=AuditActorType.CITIZEN,
+        actor_user_id=citizen_id,
+        resource_type=AuditResourceType.GRIEVANCE,
+        resource_id=grievance.grievance_id,
+        policy_sensitive=policy.sensitive,
+        policy_identity_hiding=policy.identity_hiding,
+        has_grievance=True,
+        created_at=submitted_at,
+        metadata={
+            "category_id": policy.category_id,
+            "department_id": policy.responsible_department_id,
+            "initial_status": initial_status.value,
+            "policy_sensitive": policy.sensitive,
+            "policy_identity_hiding": policy.identity_hiding,
+            "policy_requires_human_review": policy.requires_human_review,
+            "policy_routing_mode": policy.routing_mode,
+            "input_language": payload.input_language.value,
+            "outcome_reason": "created",
+        },
+    )
+    return grievance, False, policy
+
+
+def submit_grievance(
+    db: Session,
+    *,
+    citizen: User,
+    idempotency_key: str | None,
+    payload: GrievanceCreateRequest,
+) -> tuple[Grievance, bool]:
+    """Create a citizen grievance with idempotency-first ordering, policy snapshot, and audit.
+
+    Returns ``(grievance, is_replay)``.
+    """
+    citizen_id = citizen.user_id
+    if payload.confirm_submission is not True:
+        failure = _confirmation_required_failure(
+            citizen_id=citizen_id,
+            input_language=payload.input_language.value,
+        )
+        assert failure.audit_kwargs is not None
+        record_business_failure_audit(db, **failure.audit_kwargs)
+        raise failure.http_exc
+
+    cleaned_key = normalize_idempotency_key(idempotency_key)
+    request_hash = compute_grievance_request_hash(payload)
+    captured_policy: list[CategoryPolicy] = []
 
     try:
         with sqlite_write_ctx(db):
-            db.add(grievance)
-            db.flush()
-            initial_summary = (
-                "Grievance submitted and routed for human review."
-                if initial_status == GrievanceStatus.UNDER_HUMAN_REVIEW
-                else "Grievance submitted and confirmed by citizen."
-            )
-            db.add(
-                GrievanceStatusHistory(
-                    grievance_id=grievance.grievance_id,
-                    from_status=None,
-                    to_status=initial_status.value,
-                    actor_type=HistoryActorType.CITIZEN.value,
-                    actor_user_id=citizen_id,
-                    citizen_summary=initial_summary,
-                    internal_note=None,
-                    outcome_summary=None,
-                    outcome_actor=None,
-                    outcome_at=None,
-                    created_at=submitted_at,
-                )
-            )
-            add_success_audit(
+            grievance, is_replay, _ = stage_grievance_submission_in_tx(
                 db,
-                action=AuditAction.GRIEVANCE_SUBMITTED,
-                actor_type=AuditActorType.CITIZEN,
-                actor_user_id=citizen_id,
-                resource_type=AuditResourceType.GRIEVANCE,
-                resource_id=grievance.grievance_id,
-                policy_sensitive=policy.sensitive,
-                policy_identity_hiding=policy.identity_hiding,
-                has_grievance=True,
-                created_at=submitted_at,
-                metadata={
-                    "category_id": policy.category_id,
-                    "department_id": policy.responsible_department_id,
-                    "initial_status": initial_status.value,
-                    "policy_sensitive": policy.sensitive,
-                    "policy_identity_hiding": policy.identity_hiding,
-                    "policy_requires_human_review": policy.requires_human_review,
-                    "policy_routing_mode": policy.routing_mode,
-                    "input_language": payload.input_language.value,
-                    "outcome_reason": "created",
-                },
+                citizen=citizen,
+                cleaned_key=cleaned_key,
+                payload=payload,
+                request_hash=request_hash,
+                policy_capture=captured_policy,
             )
+            if is_replay:
+                return grievance, True
             db.commit()
+    except DeferredGrievanceFailure as exc:
+        db.rollback()
+        if exc.audit_kwargs is not None:
+            record_business_failure_audit(db, **exc.audit_kwargs)
+        raise exc.http_exc from None
     except IntegrityError as exc:
         db.rollback()
         raced = _find_by_citizen_idempotency_key(
@@ -306,23 +431,11 @@ def submit_grievance(
                 citizen_user_id=citizen_id,
                 request_hash=request_hash,
             )
-        record_business_failure_audit(
+        record_grievance_integrity_failure_audit(
             db,
-            action=AuditAction.GRIEVANCE_SUBMITTED,
-            actor_type=AuditActorType.CITIZEN,
-            actor_user_id=citizen_id,
-            resource_type=AuditResourceType.GRIEVANCE,
-            resource_id=None,
-            outcome=AuditOutcome.FAILURE,
-            policy_sensitive=policy.sensitive,
-            policy_identity_hiding=policy.identity_hiding,
-            has_grievance=False,
-            metadata={
-                "category_id": policy.category_id,
-                "department_id": policy.responsible_department_id,
-                "input_language": payload.input_language.value,
-                "outcome_reason": "integrity_error",
-            },
+            citizen_id=citizen_id,
+            input_language=payload.input_language.value,
+            policy=captured_policy[0] if captured_policy else None,
         )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

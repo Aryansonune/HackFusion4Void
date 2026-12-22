@@ -14,6 +14,7 @@ import uuid
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict
 import pytest
 from sqlalchemy import Engine, create_engine, func, select, text, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB
@@ -21,6 +22,25 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, InternalError, Programmin
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
+from app.ai import (
+    AI_GATEWAY_EXECUTED_ACTION,
+    AIAuthError,
+    AIConfig,
+    AIErrorCode,
+    AIExecutionOutcome,
+    AIProviderName,
+    AIProviderUnavailableError,
+    AIRequest,
+    AgentExecutionMetadata,
+    LLMGateway,
+    MockLLMProvider,
+    MockStep,
+    RedactionMode,
+    UnapprovedModelError,
+    add_gateway_success_audit,
+    record_gateway_failure_audit,
+    redact_grievance_text,
+)
 from app.api.deps import dispose_cached_engines, get_db
 from app.config import settings
 from app.core.correlation import _correlation_id_ctx
@@ -29,9 +49,11 @@ from app.core.security import hash_password
 from app.db.session import create_session_factory
 from app.db.types import utc_now
 from app.main import app
+from app.ai.intake_contracts import IntakeModelExtractionOutput
 from app.models import (
     AuditAction,
     AuditActorType,
+    AuditAgentName,
     AuditLog,
     AuditOutcome,
     AuditResourceType,
@@ -44,6 +66,10 @@ from app.models import (
     GrievanceStatus,
     GrievanceStatusHistory,
     HistoryActorType,
+    IntakeDraft,
+    IntakeDraftStatus,
+    IntakeTurn,
+    IntakeUrgencyLevel,
     MockGrievanceHistory,
     ResolutionActor,
     User,
@@ -52,6 +78,11 @@ from app.models import (
 from app.models.grievance_assignment import AssignmentActorType, AssignmentEndedReason
 from app.schemas.auth import AdminUpdateUserRequest
 from app.schemas.grievance import GrievanceCreateRequest
+from app.schemas.intake import (
+    IntakeConfirmSubmitRequest,
+    IntakeDraftCreateTextRequest,
+    IntakeDraftPatchRequest,
+)
 from app.schemas.lifecycle import (
     AdminAdjudicateAction,
     AdminAdjudicateRequest,
@@ -63,6 +94,7 @@ from app.schemas.lifecycle import (
 )
 from app.services import auth_service as auth_service_mod
 from app.services import grievance_service as grievance_service_mod
+from app.services import intake_service as intake_service_mod
 from app.services import lifecycle_service as lifecycle_service_mod
 from app.services.audit_service import add_success_audit
 from app.services.auth_service import (
@@ -71,6 +103,11 @@ from app.services.auth_service import (
     change_user_password,
 )
 from app.services.grievance_service import submit_grievance
+from app.services.intake_service import (
+    confirm_and_submit_intake_draft,
+    create_text_intake_draft,
+    patch_citizen_intake_draft,
+)
 from app.services.lifecycle_service import (
     _lock_active_assignments,
     _lock_grievance,
@@ -100,7 +137,7 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0005_phase3_audit_logs"
+_EXPECTED_ALEMBIC_HEAD = "0006_phase4_intake_drafts"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
@@ -110,6 +147,8 @@ _EXPECTED_PUBLIC_TABLES = frozenset(
         "grievance_category_master",
         "grievance_status_history",
         "grievances",
+        "intake_drafts",
+        "intake_turns",
         "mock_grievance_history",
         "users",
     }
@@ -151,6 +190,8 @@ def _truncate_operational_tables(migrator_engine: Engine) -> None:
         conn.execute(
             text(
                 "TRUNCATE TABLE "
+                "public.intake_turns, "
+                "public.intake_drafts, "
                 "public.audit_logs, "
                 "public.grievance_status_history, "
                 "public.grievance_assignments, "
@@ -3397,3 +3438,779 @@ def test_pg_lifecycle_mutation_stale_token_race_rejected(
             (off_id, "officer_transition_grievance_endpoint", "stale_token_version"),
             (adm_id, "admin_adjudicate_grievance_endpoint", "stale_token_version"),
         }
+
+
+def test_pg_phase4_ai_audit_bridge_integration(
+    pg_clean_db: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test 13: Phase 4.1 AI audit bridge on PostgreSQL with grs_app_runtime least privilege."""
+
+    class _PgAiSmokeOutput(BaseModel):
+        model_config = ConfigDict(extra="forbid", frozen=True)
+
+        summary_label: str
+        confidence: float
+
+    monkeypatch.setattr(settings, "approved_audit_model_names", ["gemini-2.5-flash"])
+    runtime_sf: sessionmaker[Session] = pg_clean_db["runtime_session_factory"]  # type: ignore[assignment]
+    pw_hash = hash_password("PgAiAudit!123")
+
+    with runtime_sf() as db:
+        citizen, _officer, _admin = _seed_citizen_and_officer(db, password_hash=pw_hash)
+        standard_g = _create_standard_grievance(db, citizen_id=citizen.user_id)
+        now = utc_now()
+        sensitive_g = Grievance(
+            citizen_user_id=citizen.user_id,
+            title="Sensitive harassment complaint",
+            complaint_text="Confidential narrative text.",
+            input_language="en",
+            broad_location_taluka="Nanded",
+            broad_location_locality="CIDCO",
+            citizen_confirmed=True,
+            category_id="C001",
+            department_id="D001",
+            policy_category="Safety",
+            policy_subcategory="Harassment",
+            policy_department_id="D001",
+            policy_department_name="Public Works Department",
+            policy_sla_days=2,
+            policy_sensitive=True,
+            policy_identity_hiding=True,
+            policy_default_priority="CRITICAL",
+            policy_auto_resolution_allowed=False,
+            policy_requires_human_review=True,
+            policy_auto_close_allowed=False,
+            policy_routing_mode="HUMAN_REVIEW_REQUIRED",
+            policy_note="Sensitive escalation",
+            status=GrievanceStatus.UNDER_HUMAN_REVIEW.value,
+            priority="CRITICAL",
+            resolution_actor=None,
+            ai_auto_closed=False,
+            resolution_summary=None,
+            reopened_count=0,
+            created_at=now,
+            sla_due_at=now + timedelta(days=2),
+            updated_at=now,
+            resolved_at=None,
+            closed_at=None,
+            idempotency_key=f"pg-sens-key-{uuid.uuid4().hex}",
+            idempotency_request_hash="b" * 64,
+        )
+        db.add(sensitive_g)
+        db.commit()
+        std_gid = standard_g.grievance_id
+        sens_gid = sensitive_g.grievance_id
+
+    ai_cfg = AIConfig(
+        provider=AIProviderName.MOCK,
+        default_model="gemini-2.5-flash",
+        approved_models=("gemini-2.5-flash",),
+        max_retries=0,
+    )
+
+    # A. Valid AI gateway audit event (AI_SYSTEM, JSONB metadata, deterministic summary)
+    corr_a = str(uuid.uuid4())
+    provider_a = MockLLMProvider(
+        scripted_steps=[
+            MockStep(
+                payload=_PgAiSmokeOutput(summary_label="road_pothole", confidence=0.93),
+                prompt_tokens=42,
+                completion_tokens=19,
+            )
+        ]
+    )
+    gw_a = LLMGateway(config=ai_cfg, provider=provider_a)
+    exec_a = AgentExecutionMetadata(
+        agent_name=AuditAgentName.INTAKE_AGENT,
+        correlation_id=corr_a,
+        grievance_id=std_gid,
+        prompt_id="foundation.structured_smoke",
+        prompt_version="v1",
+        redaction_mode=RedactionMode.STANDARD,
+        policy_sensitive=False,
+        policy_identity_hiding=False,
+    )
+    resp_a = gw_a.execute_structured(
+        AIRequest(
+            system_instruction="Return strict JSON matching _PgAiSmokeOutput.",
+            user_content="Redacted civic complaint near Ward 14.",
+            output_schema=_PgAiSmokeOutput,
+            execution=exec_a,
+        )
+    )
+    with runtime_sf() as db:
+        entry_a = add_gateway_success_audit(
+            db,
+            response=resp_a,
+            redactions_applied=1,
+            resource_type=AuditResourceType.GRIEVANCE,
+            resource_id=std_gid,
+        )
+        db.commit()
+        audit_a_id = entry_a.audit_id
+
+    with runtime_sf() as db:
+        row_a = db.scalar(
+            select(AuditLog).where(
+                AuditLog.audit_id == audit_a_id,
+                type_coerce(AuditLog.metadata_json, JSONB).contains(
+                    {
+                        "prompt_id": "foundation.structured_smoke",
+                        "prompt_version": "v1",
+                        "execution_outcome": "SUCCESS",
+                        "outcome_reason": "completed",
+                    }
+                ),
+            )
+        )
+        assert row_a is not None
+        assert row_a.action == AI_GATEWAY_EXECUTED_ACTION
+        assert row_a.actor_type == AuditActorType.AI_SYSTEM.value
+        assert row_a.actor_user_id is None
+        assert row_a.agent_name == AuditAgentName.INTAKE_AGENT.value
+        assert row_a.model_name == "gemini-2.5-flash"
+        assert row_a.retention_class == AuditRetentionClass.STANDARD.value
+        assert row_a.correlation_id == corr_a
+        assert "AI gateway execution success" in row_a.summary
+        assert "agent=intake_agent" in row_a.summary
+
+    # B. Sensitive grievance -> PROTECTED retention, zero PII/secrets/raw prompt persisted
+    secret_raw = (
+        "RAW_SENSITIVE_MARKER My name is Sensitive Citizen, मेरा नाम प्रिया है, "
+        "email=secret@example.com phone=+91 98765 43210 Aadhaar 1234 5678 9012 "
+        "key=AIzaSySuperFakeSecret123456. Corridor harassment near gate."
+    )
+    redacted_b = redact_grievance_text(
+        secret_raw,
+        policy_sensitive=True,
+        policy_identity_hiding=True,
+    )
+    assert redacted_b.summary.mode == RedactionMode.STRICT_PROTECTED
+    provider_b = MockLLMProvider(
+        scripted_steps=[
+            MockStep(
+                payload=_PgAiSmokeOutput(summary_label="safety_escalation", confidence=0.99),
+                prompt_tokens=55,
+                completion_tokens=16,
+            )
+        ]
+    )
+    exec_b = AgentExecutionMetadata(
+        agent_name=AuditAgentName.POLICY_AGENT,
+        correlation_id=str(uuid.uuid4()),
+        grievance_id=sens_gid,
+        prompt_id="foundation.pii_safe_normalize",
+        prompt_version="v1",
+        redaction_mode=redacted_b.summary.mode,
+        policy_sensitive=True,
+        policy_identity_hiding=True,
+    )
+    resp_b = LLMGateway(config=ai_cfg, provider=provider_b).execute_structured(
+        AIRequest(
+            system_instruction="Normalize civic complaint safely.",
+            user_content=redacted_b.redacted_text,
+            output_schema=_PgAiSmokeOutput,
+            execution=exec_b,
+        )
+    )
+    with runtime_sf() as db:
+        entry_b = add_gateway_success_audit(
+            db,
+            response=resp_b,
+            redactions_applied=redacted_b.summary.redactions_applied,
+            resource_type=AuditResourceType.GRIEVANCE,
+            resource_id=sens_gid,
+        )
+        db.commit()
+        audit_b_id = entry_b.audit_id
+
+    with runtime_sf() as db:
+        row_b = db.get(AuditLog, audit_b_id)
+        assert row_b is not None
+        assert row_b.retention_class == AuditRetentionClass.PROTECTED.value
+        assert row_b.metadata_json["redaction_mode"] == RedactionMode.STRICT_PROTECTED.value
+        assert row_b.metadata_json["redactions_applied"] >= 6
+        dumped_meta = json.dumps(row_b.metadata_json)
+        for forbidden in (
+            "RAW_SENSITIVE_MARKER",
+            "Sensitive Citizen",
+            "प्रिया",
+            "secret@example.com",
+            "98765",
+            "1234 5678 9012",
+            "AIzaSySuperFakeSecret123456",
+            "Corridor harassment near gate",
+        ):
+            assert forbidden not in row_b.summary
+            assert forbidden not in dumped_meta
+
+    # C. Unapproved model -> provider blocked (0 calls), safe SYSTEM audit without untrusted string
+    unapproved_name = "evil-unapproved-model-999"
+    provider_c = MockLLMProvider(
+        scripted_steps=[
+            MockStep(payload=_PgAiSmokeOutput(summary_label="must_never_run", confidence=1.0))
+        ]
+    )
+    gw_c = LLMGateway(config=ai_cfg, provider=provider_c)
+    with pytest.raises(UnapprovedModelError) as exc_c:
+        gw_c.execute_structured(
+            AIRequest(
+                system_instruction="Return strict JSON.",
+                user_content="Redacted text.",
+                output_schema=_PgAiSmokeOutput,
+                execution=exec_a,
+                model_name=unapproved_name,
+            )
+        )
+    assert len(provider_c.calls) == 0
+
+    with runtime_sf() as db:
+        record_gateway_failure_audit(
+            db,
+            execution=exec_a,
+            model_name=unapproved_name,
+            provider=AIProviderName.MOCK,
+            error=exc_c.value,
+            latency_ms=1,
+            attempt_count=1,
+            resource_type=AuditResourceType.GRIEVANCE,
+            resource_id=std_gid,
+        )
+        blocked_row = db.scalar(
+            select(AuditLog).where(
+                AuditLog.action == AI_GATEWAY_EXECUTED_ACTION,
+                AuditLog.outcome == AuditOutcome.FAILURE.value,
+                type_coerce(AuditLog.metadata_json, JSONB).contains(
+                    {"outcome_reason": "unapproved_model_blocked"}
+                ),
+            )
+        )
+        assert blocked_row is not None
+        assert blocked_row.actor_type == AuditActorType.SYSTEM.value
+        assert blocked_row.agent_name is None
+        assert blocked_row.model_name is None
+        assert unapproved_name not in blocked_row.summary
+        assert unapproved_name not in json.dumps(blocked_row.metadata_json)
+
+    # D. Transaction rollback atomicity & failure isolation (audit failures not hidden)
+    corr_d = str(uuid.uuid4())
+    exec_d = AgentExecutionMetadata(
+        agent_name=AuditAgentName.RAG_AGENT,
+        correlation_id=corr_d,
+        grievance_id=std_gid,
+        prompt_id="foundation.structured_smoke",
+        prompt_version="v1",
+    )
+    provider_d = MockLLMProvider(
+        scripted_steps=[
+            MockStep(
+                payload=_PgAiSmokeOutput(summary_label="rollback_probe", confidence=0.81),
+                prompt_tokens=10,
+                completion_tokens=5,
+            )
+        ]
+    )
+    resp_d = LLMGateway(config=ai_cfg, provider=provider_d).execute_structured(
+        AIRequest(
+            system_instruction="Return strict JSON.",
+            user_content="Redacted text for rollback test.",
+            output_schema=_PgAiSmokeOutput,
+            execution=exec_d,
+        )
+    )
+    with runtime_sf() as db:
+        # Attaching an AI audit inside a failing transaction rolls back cleanly with the business op
+        add_gateway_success_audit(
+            db,
+            response=resp_d,
+            redactions_applied=0,
+            resource_type=AuditResourceType.GRIEVANCE,
+            resource_id=std_gid,
+        )
+        db.add(
+            Grievance(
+                citizen_user_id="non-existent-user-id",
+                title="Invalid FK row to force PG 23503 rollback",
+                complaint_text="Should roll back.",
+                input_language="en",
+                citizen_confirmed=True,
+                category_id="C001",
+                department_id="D001",
+                policy_category="Roads",
+                policy_subcategory="Potholes",
+                policy_department_id="D001",
+                policy_department_name="Public Works Department",
+                policy_sla_days=5,
+                policy_sensitive=False,
+                policy_identity_hiding=False,
+                policy_default_priority="HIGH",
+                policy_auto_resolution_allowed=True,
+                policy_requires_human_review=False,
+                policy_auto_close_allowed=True,
+                policy_routing_mode="STANDARD_ELIGIBLE",
+                status=GrievanceStatus.SUBMITTED.value,
+                priority="HIGH",
+                idempotency_key=f"pg-fail-{uuid.uuid4().hex}",
+                idempotency_request_hash="c" * 64,
+                created_at=utc_now(),
+                sla_due_at=utc_now() + timedelta(days=5),
+                updated_at=utc_now(),
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+        assert (
+            int(
+                db.scalar(
+                    select(func.count(AuditLog.audit_id)).where(
+                        AuditLog.correlation_id == corr_d,
+                        AuditLog.outcome == AuditOutcome.SUCCESS.value,
+                    )
+                )
+                or 0
+            )
+            == 0
+        )
+
+        # Post-rollback failure audit persists cleanly on the same session without 25P02
+        record_gateway_failure_audit(
+            db,
+            execution=exec_d,
+            model_name="gemini-2.5-flash",
+            provider=AIProviderName.MOCK,
+            error=AIProviderUnavailableError("503 upstream down", provider="mock"),
+            latency_ms=21,
+            attempt_count=2,
+            resource_type=AuditResourceType.GRIEVANCE,
+            resource_id=std_gid,
+        )
+        fail_row = db.scalar(
+            select(AuditLog).where(
+                AuditLog.correlation_id == corr_d,
+                AuditLog.outcome == AuditOutcome.FAILURE.value,
+            )
+        )
+        assert fail_row is not None
+        assert fail_row.actor_type == AuditActorType.AI_SYSTEM.value
+        assert fail_row.metadata_json["error_code"] == AIErrorCode.PROVIDER_UNAVAILABLE.value
+        assert fail_row.metadata_json["attempt_count"] == 2
+
+        # Required AI failure audits fail loudly (never silently swallowed on DB/audit error)
+        with pytest.raises(ProgrammingError):
+            with monkeypatch.context() as mp:
+                mp.setattr(
+                    db,
+                    "commit",
+                    lambda: db.execute(text("UPDATE public.audit_logs SET summary = 'blocked'")),
+                )
+                record_gateway_failure_audit(
+                    db,
+                    execution=exec_d,
+                    model_name="gemini-2.5-flash",
+                    provider=AIProviderName.MOCK,
+                    error=AIAuthError("401 failed", provider="mock"),
+                    latency_ms=5,
+                )
+        db.rollback()
+        # Session stays usable cleanly after explicit audit failure rollback
+        assert db.scalar(select(AuditLog.audit_id).where(AuditLog.audit_id == fail_row.audit_id)) is not None
+
+    # E. Runtime least privilege check on audit_logs (SELECT+INSERT only; UPDATE/DELETE denied)
+    with runtime_sf() as db:
+        privs = (
+            db.execute(
+                text(
+                    """
+                    SELECT
+                        has_table_privilege(current_user, 'public.audit_logs', 'SELECT') AS can_sel,
+                        has_table_privilege(current_user, 'public.audit_logs', 'INSERT') AS can_ins,
+                        has_table_privilege(current_user, 'public.audit_logs', 'UPDATE') AS can_upd,
+                        has_table_privilege(current_user, 'public.audit_logs', 'DELETE') AS can_del,
+                        has_table_privilege(current_user, 'public.audit_logs', 'TRUNCATE') AS can_trunc
+                    """
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert privs["can_sel"] is True
+        assert privs["can_ins"] is True
+        assert privs["can_upd"] is False
+        assert privs["can_del"] is False
+        assert privs["can_trunc"] is False
+
+        with pytest.raises(ProgrammingError):
+            db.execute(
+                text("UPDATE public.audit_logs SET summary = 'tamper' WHERE audit_id = :id"),
+                {"id": audit_a_id},
+            )
+        db.rollback()
+        with pytest.raises(ProgrammingError):
+            db.execute(
+                text("DELETE FROM public.audit_logs WHERE audit_id = :id"),
+                {"id": audit_a_id},
+            )
+        db.rollback()
+        assert db.get(AuditLog, audit_a_id) is not None
+
+
+def test_pg_phase42_intake_drafts_multilingual_and_confirmation_transaction(
+    pg_clean_db: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test 14: Phase 4.2 intake persistence, PG JSONB, 10-language constraint, and confirmation gate."""
+    monkeypatch.setattr(settings, "approved_audit_model_names", ["gemini-2.5-flash"])
+    runtime_sf: sessionmaker[Session] = pg_clean_db["runtime_session_factory"]  # type: ignore[assignment]
+    pw_hash = hash_password("PgPhase42!123")
+
+    with runtime_sf() as db:
+        citizen, _officer, _admin = _seed_citizen_and_officer(db, password_hash=pw_hash)
+        db.commit()
+        citizen_id = citizen.user_id
+
+    ai_cfg = AIConfig(
+        provider=AIProviderName.MOCK,
+        default_model="gemini-2.5-flash",
+        approved_models=("gemini-2.5-flash",),
+        max_retries=0,
+    )
+    gw = LLMGateway(
+        config=ai_cfg,
+        provider=MockLLMProvider(
+            scripted_steps=[
+                MockStep(
+                    payload=IntakeModelExtractionOutput(
+                        detected_language="bho",
+                        language_confidence=0.91,
+                        candidate_category_id="C004",
+                        title="Village water supply shortage",
+                        description="हमार गाँव में कई दिन से पानी नइखे आवत।",
+                        broad_location_taluka="Kinwat",
+                        broad_location_locality="Panchayat Ward 3",
+                        suggested_urgency=IntakeUrgencyLevel.MEDIUM,
+                        extraction_confidence=0.89,
+                        missing_details=["Households affected count"],
+                        clarification_questions=["How many households are affected?"],
+                        assistant_reply="Draft created in Bhojpuri. Review before confirming.",
+                    ),
+                    prompt_tokens=30,
+                    completion_tokens=15,
+                )
+            ]
+        ),
+    )
+
+    with runtime_sf() as db:
+        citizen_obj = db.get(User, citizen_id)
+        assert citizen_obj is not None
+        draft = create_text_intake_draft(
+            db,
+            citizen=citizen_obj,
+            payload=IntakeDraftCreateTextRequest(
+                message_text="हमार गाँव में कई दिन से पानी नइखे आवत।",
+                preferred_language="bho",
+            ),
+            llm_gateway=gw,
+        )
+        draft_id = draft.draft_id
+        assert draft.status == IntakeDraftStatus.READY_FOR_REVIEW.value
+        assert draft.submitted_grievance_id is None
+
+        # Verify JSONB containment query on intake_drafts under grs_app_runtime
+        found_draft = db.scalar(
+            select(IntakeDraft).where(
+                IntakeDraft.draft_id == draft_id,
+                type_coerce(IntakeDraft.missing_details_json, JSONB).contains(
+                    ["Households affected count"]
+                ),
+            )
+        )
+        assert found_draft is not None
+
+        # Citizen edits draft via PATCH path
+        patched = patch_citizen_intake_draft(
+            db,
+            citizen=citizen_obj,
+            draft_id=draft_id,
+            payload=IntakeDraftPatchRequest(broad_location_locality="Ward 3 East"),
+        )
+        assert patched.broad_location_locality == "Ward 3 East"
+
+        # Explicit confirmation persists Grievance with 'bho' (from migration 0006 expanded check)
+        confirmed_draft, grievance, is_replay = confirm_and_submit_intake_draft(
+            db,
+            citizen=citizen_obj,
+            draft_id=draft_id,
+            idempotency_key=f"pg-bho-{uuid.uuid4().hex}",
+            payload=IntakeConfirmSubmitRequest(confirm_submission=True),
+        )
+        assert is_replay is False
+        assert grievance.input_language == GrievanceLanguage.BHO.value
+        assert confirmed_draft.status == IntakeDraftStatus.CONFIRMED_SUBMITTED.value
+        assert confirmed_draft.submitted_grievance_id == grievance.grievance_id
+
+        # Verify runtime privileges on intake_drafts & intake_turns
+        privs = (
+            db.execute(
+                text(
+                    """
+                    SELECT
+                        has_table_privilege(current_user, 'public.intake_drafts', 'SELECT') AS d_sel,
+                        has_table_privilege(current_user, 'public.intake_drafts', 'INSERT') AS d_ins,
+                        has_table_privilege(current_user, 'public.intake_drafts', 'UPDATE') AS d_upd,
+                        has_table_privilege(current_user, 'public.intake_drafts', 'DELETE') AS d_del,
+                        has_table_privilege(current_user, 'public.intake_turns', 'SELECT') AS t_sel,
+                        has_table_privilege(current_user, 'public.intake_turns', 'INSERT') AS t_ins,
+                        has_table_privilege(current_user, 'public.intake_turns', 'DELETE') AS t_del
+                    """
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert privs["d_sel"] is True and privs["d_ins"] is True and privs["d_upd"] is True
+        assert privs["d_del"] is False
+        assert privs["t_sel"] is True and privs["t_ins"] is True
+        assert privs["t_del"] is False
+
+        # Verify DELETE denied on intake tables under runtime role
+        with pytest.raises(ProgrammingError):
+            db.execute(
+                text("DELETE FROM public.intake_turns WHERE draft_id = :id"),
+                {"id": draft_id},
+            )
+        db.rollback()
+        assert int(db.scalar(select(func.count(IntakeTurn.turn_id)).where(IntakeTurn.draft_id == draft_id)) or 0) == 3
+
+
+def test_pg_phase42_concurrent_intake_confirmation_atomic(
+    pg_clean_db: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test 15: Verify PG FOR UPDATE serialization and atomic rollback on intake confirmation."""
+    monkeypatch.setattr(settings, "approved_audit_model_names", ["gemini-2.5-flash"])
+    runtime_sf: sessionmaker[Session] = pg_clean_db["runtime_session_factory"]  # type: ignore[assignment]
+    runtime_engine: Engine = pg_clean_db["runtime_engine"]  # type: ignore[assignment]
+    pw_hash = hash_password("PgAtomicConfirm!123")
+
+    with runtime_sf() as db:
+        citizen, _officer, _admin = _seed_citizen_and_officer(db, password_hash=pw_hash)
+        db.commit()
+        cit_id = citizen.user_id
+
+    ai_cfg = AIConfig(
+        provider=AIProviderName.MOCK,
+        default_model="gemini-2.5-flash",
+        approved_models=("gemini-2.5-flash",),
+        max_retries=0,
+    )
+
+    def _create_pg_ready_draft(tag: str) -> str:
+        gw = LLMGateway(
+            config=ai_cfg,
+            provider=MockLLMProvider(
+                scripted_steps=[
+                    MockStep(
+                        payload=IntakeModelExtractionOutput(
+                            detected_language="en",
+                            language_confidence=0.95,
+                            candidate_category_id="C004",
+                            title=f"PG water outage {tag}",
+                            description=f"Drinking water stopped in PG ward {tag} for 5 days.",
+                            broad_location_taluka="Degloor",
+                            broad_location_locality=f"Ward {tag}",
+                            suggested_urgency=IntakeUrgencyLevel.MEDIUM,
+                            extraction_confidence=0.92,
+                            missing_details=[],
+                            clarification_questions=[],
+                            assistant_reply="Draft ready.",
+                        )
+                    )
+                ]
+            ),
+        )
+        with runtime_sf() as db:
+            cit_obj = db.get(User, cit_id)
+            assert cit_obj is not None
+            d_obj = create_text_intake_draft(
+                db,
+                citizen=cit_obj,
+                payload=IntakeDraftCreateTextRequest(
+                    message_text=f"No water in Ward {tag}, Degloor for 5 days.",
+                    preferred_language="en",
+                ),
+                llm_gateway=gw,
+            )
+            assert d_obj.status == IntakeDraftStatus.READY_FOR_REVIEW.value
+            return d_obj.draft_id
+
+    draft_diff_id = _create_pg_ready_draft("DiffRace")
+    draft_same_id = _create_pg_ready_draft("SameRace")
+    draft_fail_id = _create_pg_ready_draft("FailRollback")
+
+    real_link = intake_service_mod._link_confirmed_draft
+    real_get_owned = intake_service_mod._get_owned_draft
+
+    def _run_pg_lock_race(target_draft_id: str, key1: str, key2: str):
+        w1_staged = threading.Event()
+        release_w1 = threading.Event()
+        w2_ready = threading.Event()
+        w1_ident: list[int] = []
+        w2_ident: list[int] = []
+        w2_pid: list[int] = []
+        out1: list[tuple[str, object]] = []
+        out2: list[tuple[str, object]] = []
+
+        def _wrapped_link(*, draft: IntakeDraft, grievance: Grievance, confirmed_at):
+            if w1_ident and threading.get_ident() == w1_ident[0] and draft.draft_id == target_draft_id:
+                w1_staged.set()
+                assert release_w1.wait(timeout=8), "Timed out waiting to release PG Worker 1"
+            return real_link(draft=draft, grievance=grievance, confirmed_at=confirmed_at)
+
+        def _wrapped_get_owned(db_sess: Session, *, citizen_user_id: str, draft_id: str, lock: bool = False):
+            if lock and w2_ident and threading.get_ident() == w2_ident[0] and draft_id == target_draft_id:
+                pid = int(db_sess.execute(text("SELECT pg_backend_pid()")).scalar_one())
+                w2_pid.append(pid)
+                w2_ready.set()
+            return real_get_owned(
+                db_sess,
+                citizen_user_id=citizen_user_id,
+                draft_id=draft_id,
+                lock=lock,
+            )
+
+        def _worker(idem_key: str, ident_box: list[int], out_box: list[tuple[str, object]]) -> None:
+            ident_box.append(threading.get_ident())
+            try:
+                with runtime_sf() as wdb:
+                    cit_obj = wdb.get(User, cit_id)
+                    assert cit_obj is not None
+                    d_out, g_out, r_out = confirm_and_submit_intake_draft(
+                        wdb,
+                        citizen=cit_obj,
+                        draft_id=target_draft_id,
+                        idempotency_key=idem_key,
+                        payload=IntakeConfirmSubmitRequest(confirm_submission=True),
+                    )
+                    out_box.append(("ok", (d_out.submitted_grievance_id, g_out.grievance_id, r_out)))
+            except BaseException as exc:  # noqa: BLE001
+                out_box.append(("err", exc))
+
+        with monkeypatch.context() as mp:
+            mp.setattr(intake_service_mod, "_link_confirmed_draft", _wrapped_link)
+            mp.setattr(intake_service_mod, "_get_owned_draft", _wrapped_get_owned)
+
+            t1 = threading.Thread(target=_worker, args=(key1, w1_ident, out1), daemon=True)
+            t1.start()
+            assert w1_staged.wait(timeout=6)
+
+            t2 = threading.Thread(target=_worker, args=(key2, w2_ident, out2), daemon=True)
+            t2.start()
+            assert w2_ready.wait(timeout=6)
+            _wait_for_pg_lock_waiter(runtime_engine, pid=w2_pid[0])
+
+            release_w1.set()
+            t1.join(timeout=8)
+            t2.join(timeout=8)
+            assert not t1.is_alive() and not t2.is_alive()
+
+        return out1[0], out2[0]
+
+    # Scenario A: Concurrent distinct Idempotency-Keys -> Worker 1 wins (created), Worker 2 gets 409
+    pg_k1 = f"pg-diff-1-{uuid.uuid4().hex}"
+    pg_k2 = f"pg-diff-2-{uuid.uuid4().hex}"
+    res1, res2 = _run_pg_lock_race(draft_diff_id, pg_k1, pg_k2)
+    assert res1[0] == "ok", res1
+    assert res1[1] == (res1[1][0], res1[1][0], False)  # type: ignore[index]
+    win_gid_a = res1[1][1]  # type: ignore[index]
+    assert res2[0] == "err" and isinstance(res2[1], HTTPException) and res2[1].status_code == 409
+
+    with runtime_sf() as db:
+        g_list_a = list(
+            db.scalars(
+                select(Grievance).where(Grievance.idempotency_key.in_([pg_k1, pg_k2]))
+            ).all()
+        )
+        assert len(g_list_a) == 1
+        assert g_list_a[0].grievance_id == win_gid_a
+        assert (
+            int(
+                db.scalar(
+                    select(func.count(GrievanceStatusHistory.history_id)).where(
+                        GrievanceStatusHistory.grievance_id == win_gid_a
+                    )
+                )
+                or 0
+            )
+            == 1
+        )
+        assert (
+            int(
+                db.scalar(
+                    select(func.count(AuditLog.audit_id)).where(
+                        AuditLog.resource_id == win_gid_a,
+                        AuditLog.action == AuditAction.GRIEVANCE_SUBMITTED.value,
+                        AuditLog.outcome == AuditOutcome.SUCCESS.value,
+                    )
+                )
+                or 0
+            )
+            == 1
+        )
+        d_diff = db.get(IntakeDraft, draft_diff_id)
+        assert d_diff is not None
+        assert d_diff.status == IntakeDraftStatus.CONFIRMED_SUBMITTED.value
+        assert d_diff.submitted_grievance_id == win_gid_a
+
+    # Scenario B: Concurrent identical Idempotency-Key -> Worker 1 creates, Worker 2 replays cleanly
+    pg_same_key = f"pg-same-{uuid.uuid4().hex}"
+    res_s1, res_s2 = _run_pg_lock_race(draft_same_id, pg_same_key, pg_same_key)
+    assert res_s1[0] == "ok" and res_s2[0] == "ok", (res_s1, res_s2)
+    assert res_s1[1][2] is False  # type: ignore[index]
+    assert res_s2[1][2] is True  # type: ignore[index]
+    assert res_s1[1][1] == res_s2[1][1]  # type: ignore[index]
+
+    # Scenario C: Simulated failure after Grievance flush before draft linkage rolls back everything
+    pg_fail_key = f"pg-fail-{uuid.uuid4().hex}"
+
+    def _boom_pg_link(**_kwargs) -> None:
+        raise RuntimeError("simulated pg linkage fault")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(intake_service_mod, "_link_confirmed_draft", _boom_pg_link)
+        with runtime_sf() as db:
+            cit_obj = db.get(User, cit_id)
+            assert cit_obj is not None
+            with pytest.raises(RuntimeError, match="simulated pg linkage fault"):
+                confirm_and_submit_intake_draft(
+                    db,
+                    citizen=cit_obj,
+                    draft_id=draft_fail_id,
+                    idempotency_key=pg_fail_key,
+                    payload=IntakeConfirmSubmitRequest(confirm_submission=True),
+                )
+
+    with runtime_sf() as db:
+        assert db.scalar(select(Grievance).where(Grievance.idempotency_key == pg_fail_key)) is None
+        d_fail = db.get(IntakeDraft, draft_fail_id)
+        assert d_fail is not None
+        assert d_fail.status == IntakeDraftStatus.READY_FOR_REVIEW.value
+        assert d_fail.submitted_grievance_id is None
+        assert d_fail.confirmed_at is None
+
+        # Recover cleanly after fault clears
+        cit_obj = db.get(User, cit_id)
+        assert cit_obj is not None
+        d_ok, g_ok, r_ok = confirm_and_submit_intake_draft(
+            db,
+            citizen=cit_obj,
+            draft_id=draft_fail_id,
+            idempotency_key=pg_fail_key,
+            payload=IntakeConfirmSubmitRequest(confirm_submission=True),
+        )
+        assert r_ok is False
+        assert d_ok.submitted_grievance_id == g_ok.grievance_id
+        assert d_ok.status == IntakeDraftStatus.CONFIRMED_SUBMITTED.value

@@ -45,11 +45,18 @@ class GrievancePriority(str, Enum):
 
 
 class GrievanceLanguage(str, Enum):
-    """Supported citizen complaint input languages."""
+    """Supported citizen complaint input languages across all 10 Phase 4.2 languages and mixed."""
 
     EN = "en"
     HI = "hi"
     MR = "mr"
+    KN = "kn"
+    TE = "te"
+    BHO = "bho"
+    GU = "gu"
+    BN = "bn"
+    TA = "ta"
+    FR = "fr"
     MIXED = "mixed"
 
 
@@ -73,7 +80,7 @@ class Grievance(Base):
         ),
         CheckConstraint("citizen_confirmed IS TRUE", name="citizen_confirmed_required"),
         CheckConstraint(
-            "input_language IN ('en', 'hi', 'mr', 'mixed')",
+            "input_language IN ('en', 'hi', 'mr', 'kn', 'te', 'bho', 'gu', 'bn', 'ta', 'fr', 'mixed')",
             name="valid_input_language",
         ),
         CheckConstraint("policy_sla_days > 0", name="policy_sla_days_positive"),

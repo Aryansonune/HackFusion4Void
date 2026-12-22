@@ -1,6 +1,6 @@
 # Security and Privacy Architecture
 
-> **Status:** Phase 1 Baseline (design contract; implementation begins in later phases after inspecting verified datasets and policies).
+> **Status:** Phases 1–3 Committed (`6f6e676`); Phase 4.1–4.2 & Findings A–C Implemented (Uncommitted); Phase 4.3+ Planned (Not Started). Not a production-readiness certification.
 
 ## 1. Core Governance Invariant
 
@@ -78,9 +78,26 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - Two-connection PostgreSQL `pg_locks` contention confirming stale `token_version` rejection (`401`, `AUTH_TOKEN_REJECTED` `stale_token_version`) on concurrent lifecycle mutations behind `change_user_password` (Test 12).
 - **Explicit Scope Boundaries (Not Independently Verified by These Tests):**
   - Automated tests on a single local PostgreSQL 18.7 instance (`grievance_test`) with two concurrent worker threads do not exhaustively prove multi-worker horizontal scaling, distributed rate limiting, high-concurrency throughput limits, or production operational backups/monitoring.
-  - Phase 4 Agentic AI, pgvector embeddings, and RAG retrieval remain unimplemented and untested.
+  - Phase 4 downstream agent workflows (Section 4.3+ Knowledge Base / RAG / `pgvector`, Policy, Routing, Duplicate Detection, Investigation, Resolution, and LangGraph orchestration) remain unimplemented and untested; Sections 4.1 and 4.2 establish the AI Core gateway, redaction, prompt registry, audit bridge, and conversational text/voice intake.
+
+## 9. Phase 4 Section 4.1 AI Core Security, Privacy & Audit Controls
+
+- **Fail-Closed Model & Key Configuration (`backend/app/config.py`, `backend/app/ai/config.py`):**
+  - `GEMINI_API_KEY` is stored outside source control, handled with `repr=False` and Pydantic `SecretStr`, and required only when `AI_PROVIDER=gemini` (failing cleanly via `AIConfigurationError` if missing or still set to a placeholder).
+  - Outbound requests via `LLMGateway` validate requested models case-sensitively against `AIConfig.approved_models` (`AI_APPROVED_MODELS`) before invoking any provider (both `GeminiLLMProvider` and `MockLLMProvider` obey the allowlist identically). Empty allowlists fail closed.
+  - Telemetry collectors (`AITelemetryTracker`), error normalizers (`normalize_exception`), and `AuditLog` entries strip credential fragments (`AIza...`, `Bearer ...`, JWTs, API key parameters) and never store raw prompts or citizen PII.
+- **Deterministic PII Minimization (`backend/app/ai/redaction.py`):**
+  - Prior to outbound LLM calls, `redact_text()` / `redact_grievance_text()` mask emails, Indian mobile numbers, 12-digit Aadhaar-like numbers, PAN numbers, labeled government/citizen/bank identifiers, and credential patterns while preserving civic complaint details (`Ward`, rupee amounts, years).
+  - Sensitive (`policy_sensitive=True`) or identity-hiding (`policy_identity_hiding=True`) grievances escalate automatically to `RedactionMode.STRICT_PROTECTED`, additionally stripping raw UUIDs and explicit self-identifying name/address phrases across English, Hindi (Devanagari/transliterated), and Marathi.
+  - **Known Redaction Boundaries:** Regex redaction is deterministic and bounded; unstructured personal names lacking cue phrases or informal spellings may not always match, so DB-level `identity_hiding` projections and officer clearance enforcement remain the primary confidentiality boundary.
+- **Prompt Injection Boundary (`backend/app/ai/prompt_registry.py`):**
+  - System instructions are registered separately from untrusted user text templates; `PromptRegistry` rejects system templates referencing user variables and strips control bytes and spoofed `<untrusted_grievance_data>` closing delimiters before formatting `user_content`.
+- **Phase 3 Audit Bridge (`backend/app/ai/audit_bridge.py`):**
+  - Registers strict allowlisted metadata schema `AiGatewayExecutedMetadata` (`extra="forbid"`) via `register_audit_event_schema("AI_GATEWAY_EXECUTED", ...)` into `AUDIT_EXTENSION_SCHEMAS` with a deterministic summary template, leaving `AUDIT_METADATA_SCHEMAS` unchanged for Phase 3.
+  - Records AI successes inside caller transactions via `audit_service.add_success_audit(..., actor_type=AuditActorType.AI_SYSTEM, actor_user_id=None)` and isolated failures after rollback via `audit_service.record_business_failure_audit(..., raise_on_persist_error=True)` (default in `record_gateway_failure_audit`) so AI audit persistence failures fail loudly rather than being hidden silently, while enforcing `PROTECTED` retention for sensitive/identity-hiding cases and `approved_audit_model_names` validation without bypasses.
+  - PostgreSQL integration Test 13 (`test_pg_phase4_ai_audit_bridge_integration` in `backend/tests/test_postgres_integration.py`) covers PostgreSQL `JSONB` persistence, `PROTECTED` retention & zero-PII guarantees, unapproved-model `SYSTEM` blocking, rollback & failure-isolation semantics, and `grs_app_runtime` least-privilege `audit_logs` enforcement (requires interactive execution via `run_pg_tests_1_4.py` against `grievance_test`).
 - **Test Commands (from `backend/`):**
-  - **Default SQLite & Safety-Guard Suite** (with `PG_TEST_MIGRATOR_URL` and `PG_TEST_RUNTIME_URL` unset; all 12 PostgreSQL integration tests skip safely):
+  - **Default SQLite & Safety-Guard Suite** (with `PG_TEST_MIGRATOR_URL` and `PG_TEST_RUNTIME_URL` unset; all 14 PostgreSQL integration tests skip safely):
     ```powershell
     .\.venv\Scripts\python.exe -m pytest -q
     ```
@@ -89,3 +106,22 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
     .\.venv\Scripts\python.exe -m pytest tests/test_postgres_integration.py -v
     ```
   - **Known Non-Blocking Warning:** Both test suites currently emit one existing `StarletteDeprecationWarning` from `fastapi/testclient.py` (`Using httpx with starlette.testclient is deprecated; install httpx2 instead.`).
+
+## 10. Phase 4 Section 4.2 Multilingual Text & Voice Intake Controls
+
+- **Audio Upload Validation & Ephemeral Handling (`backend/app/ai/speech/audio_validation.py`, `backend/app/api/v1/intake.py`):**
+  - Upload handlers read at most `speech_max_audio_bytes + 1` bytes (`5 MB` default), inspect magic bytes directly from binary headers rather than trusting filenames or `Content-Type`, parse WAV headers to verify positive valid frames within `speech_max_duration_seconds` (`120s` default), process via `tempfile.NamedTemporaryFile(delete=False)` with guaranteed `unlink()` cleanup, and never persist or log raw audio.
+- **Draft Ownership & Non-Leakage (`backend/app/services/intake_service.py`, `backend/app/schemas/intake.py`):**
+  - All `/api/v1/intake/drafts*` routes require authenticated `CITIZEN` role and filter strictly on `citizen_user_id == current_citizen.user_id` (`404` on other users).
+  - Draft JSON projections omit internal `sensitive`, `identity_hiding`, `policy_note`, and `auto_resolution_allowed` fields while applying `STRICT_PROTECTED` redaction before outbound AI calls when a candidate category is protected.
+  - AI never directly creates `grievances` or `grievance_assignments` without explicit citizen confirmation; LLM hallucinated category IDs are nullified cleanly, and AI `suggested_urgency` remains non-binding advisory metadata without altering `category_policy.py` priority, SLA, human-review, or no-auto-close invariants.
+  - Unsupported Bhojpuri (`bho`) ASR is surfaced honestly (`UNSUPPORTED` capability status and `uncertain` speech detection fallback) with manual transcript editing available; Hindi ASR is never silently relabeled as verified Bhojpuri recognition.
+- **Explicit Citizen Confirmation Gate & Atomic Submission (`confirm_and_submit_intake_draft`, `stage_grievance_submission_in_tx`):**
+  - Draft generation and refinement never create `grievances` rows. Submission executes exclusively via `POST /api/v1/intake/drafts/{draft_id}/confirm` requiring `confirm_submission=true` (`StrictBool`) and `Idempotency-Key`.
+  - Under **Finding A** (implemented, uncommitted), `confirm_and_submit_intake_draft` locks the owned `intake_drafts` row (`SELECT ... FOR UPDATE`), validates replay/conflict idempotency, stages `Grievance` + initial `GrievanceStatusHistory` + `GRIEVANCE_SUBMITTED` audit via `stage_grievance_submission_in_tx()`, links `submitted_grievance_id`, and commits atomically in one transaction (verified in offline SQLite tests and a user-executed 15/15 live PostgreSQL run including `test_pg_phase42_concurrent_intake_confirmation_atomic`).
+  - Frontend (`frontend/src/components/AuthPanel.tsx`, `frontend/src/components/IntakeWorkspace.tsx`) stores JWT bearer tokens strictly in React memory, enforces an unchecked-by-default explicit consent checkbox, flushes unsaved edits via `PATCH` before confirmation with failure preservation, and applies a synchronous `useRef` double-click guard (**Finding B**, uncommitted).
+- **Remaining Hardening Observations (Non-Blocking Risks / Future Work):**
+  - Live `GEMINI_API_KEY` LLM/ASR calls, browser E2E flows, and production deployment remain **NOT VERIFIED**; `pgvector` is not yet installed for Phase 4.3.
+  - Compressed audio formats (`MP3`, `OGG`, `WebM`, `MP4/M4A`, `FLAC`, `AAC`) rely on `5 MB` upload caps and optional client `duration_seconds` without server-side container duration parsing.
+  - `intake_drafts` relies on service-layer `409` checks and runtime `DELETE` privilege omission rather than DB-level immutability triggers after `CONFIRMED_SUBMITTED`.
+  - `backend/run_pg_tests_1_4.py` does not pass `--tb=short` by default unless supplied as an argument.

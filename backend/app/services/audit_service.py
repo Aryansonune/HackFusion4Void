@@ -54,14 +54,14 @@ _ALWAYS_PROTECTED_GRIEVANCE_ACTIONS = {
 
 def resolve_retention_class(
     *,
-    action: AuditAction,
+    action: AuditAction | str,
     policy_sensitive: bool | None = None,
     policy_identity_hiding: bool | None = None,
     has_grievance: bool = False,
     metadata: AuditMetadataBase | dict[str, Any] | None = None,
 ) -> AuditRetentionClass:
     """Apply the closed deterministic retention classification decision table."""
-    action_val = action.value
+    action_val = action.value if isinstance(action, AuditAction) else str(action)
     if action_val in _STANDARD_NON_GRIEVANCE_ACTIONS:
         return AuditRetentionClass.STANDARD
     if action_val in _PROTECTED_NON_GRIEVANCE_ACTIONS:
@@ -117,7 +117,7 @@ def resolve_identity_protection(
 
 def build_audit_log_entry(
     *,
-    action: AuditAction,
+    action: AuditAction | str,
     actor_type: AuditActorType,
     actor_user_id: str | None,
     resource_type: AuditResourceType,
@@ -170,10 +170,12 @@ def build_audit_log_entry(
         correlation_id if correlation_id is not None else get_correlation_id()
     )
 
+    action_val = action.value if isinstance(action, AuditAction) else str(action)
+
     return AuditLog(
         actor_type=actor_type.value,
         actor_user_id=actor_user_id,
-        action=action.value,
+        action=action_val,
         resource_type=resource_type.value,
         resource_id=resource_id,
         outcome=outcome.value,
@@ -191,7 +193,7 @@ def build_audit_log_entry(
 def add_success_audit(
     db: Session,
     *,
-    action: AuditAction,
+    action: AuditAction | str,
     actor_type: AuditActorType,
     actor_user_id: str | None,
     resource_type: AuditResourceType,
@@ -229,7 +231,7 @@ def add_success_audit(
 def _persist_isolated_failure_audit(
     db: Session,
     *,
-    action: AuditAction,
+    action: AuditAction | str,
     actor_type: AuditActorType,
     actor_user_id: str | None,
     resource_type: AuditResourceType,
@@ -240,6 +242,9 @@ def _persist_isolated_failure_audit(
     policy_identity_hiding: bool | None = None,
     has_grievance: bool = False,
     correlation_id: str | None = None,
+    agent_name: str | None = None,
+    model_name: str | None = None,
+    raise_on_persist_error: bool = False,
 ) -> None:
     """Commit only a FAILURE/DENIED audit record after rolling back any dirty/read state."""
     if outcome == AuditOutcome.SUCCESS:
@@ -263,6 +268,8 @@ def _persist_isolated_failure_audit(
         policy_identity_hiding=policy_identity_hiding,
         has_grievance=has_grievance,
         correlation_id=correlation_id,
+        agent_name=agent_name,
+        model_name=model_name,
     )
     try:
         with sqlite_write_ctx(db):
@@ -273,10 +280,13 @@ def _persist_isolated_failure_audit(
             db.rollback()
         except Exception:
             pass
+        action_label = action.value if isinstance(action, AuditAction) else str(action)
         print(
-            f"[audit-warning] failed to persist {action.value} ({outcome.value}): {type(exc).__name__}",
+            f"[audit-warning] failed to persist {action_label} ({outcome.value}): {type(exc).__name__}",
             file=sys.stderr,
         )
+        if raise_on_persist_error:
+            raise
 
 
 def record_security_audit_event(
@@ -308,7 +318,7 @@ def record_security_audit_event(
 def record_business_failure_audit(
     db: Session,
     *,
-    action: AuditAction,
+    action: AuditAction | str,
     actor_type: AuditActorType,
     actor_user_id: str | None,
     resource_type: AuditResourceType,
@@ -319,6 +329,9 @@ def record_business_failure_audit(
     policy_identity_hiding: bool | None = None,
     has_grievance: bool = False,
     correlation_id: str | None = None,
+    agent_name: str | None = None,
+    model_name: str | None = None,
+    raise_on_persist_error: bool = False,
 ) -> None:
     """Persist an isolated business-operation failure AFTER rolling back and exiting service locks."""
     _persist_isolated_failure_audit(
@@ -334,6 +347,9 @@ def record_business_failure_audit(
         policy_identity_hiding=policy_identity_hiding,
         has_grievance=has_grievance,
         correlation_id=correlation_id,
+        agent_name=agent_name,
+        model_name=model_name,
+        raise_on_persist_error=raise_on_persist_error,
     )
 
 

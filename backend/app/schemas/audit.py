@@ -3,7 +3,7 @@
 from datetime import datetime
 import json
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -67,6 +67,15 @@ APPROVED_AUDIT_ROUTE_NAMES: frozenset[str] = frozenset(
         "admin_adjudicate_grievance_endpoint",
         "list_admin_audit_logs_endpoint",
         "get_admin_audit_log_endpoint",
+        "list_intake_languages_endpoint",
+        "create_text_intake_draft_endpoint",
+        "create_voice_intake_draft_endpoint",
+        "list_intake_drafts_endpoint",
+        "get_intake_draft_endpoint",
+        "append_text_intake_turn_endpoint",
+        "append_voice_intake_turn_endpoint",
+        "patch_intake_draft_endpoint",
+        "confirm_intake_draft_endpoint",
     }
 )
 
@@ -367,7 +376,7 @@ class ProtectedGrievanceAccessedMetadata(AuditMetadataBase):
 class AiIntakeStructuredMetadata(AuditMetadataBase):
     agent_name: AgentNameStr
     model_name: ModelNameStr
-    input_language: GrievanceLanguage
+    input_language: GrievanceLanguage | Literal["uncertain"]
     candidate_category_id: CodeIdStr | None = None
     confidence: ConfidenceScore | None = None
     outcome_reason: Literal["draft_generated", "follow_up_requested", "extraction_failed"]
@@ -450,13 +459,17 @@ AUDIT_METADATA_SCHEMAS: dict[str, type[AuditMetadataBase]] = {
     AuditAction.AI_ASSIGNMENT_RECOMMENDED.value: AiAssignmentRecommendedMetadata,
     AuditAction.AI_ACTION_BLOCKED.value: AiActionBlockedMetadata,
 }
+AUDIT_EXTENSION_SCHEMAS: dict[str, type[AuditMetadataBase]] = {}
+CUSTOM_AUDIT_SUMMARY_BUILDERS: dict[str, Callable[[AuditMetadataBase, AuditOutcome], str]] = {}
 
 
 def register_audit_event_schema(
     action: str,
     schema_cls: type[AuditMetadataBase],
+    *,
+    summary_builder: Callable[[AuditMetadataBase, AuditOutcome], str] | None = None,
 ) -> None:
-    """Register a strict allowlisted schema for an audit action (supports future AI extensions)."""
+    """Register a strict allowlisted schema (and optional fixed summary builder) for an audit action."""
     cleaned_action = action.strip()
     if not cleaned_action or len(cleaned_action) > 64:
         raise ValueError("Audit action name must be 1..64 non-blank characters.")
@@ -464,10 +477,20 @@ def register_audit_event_schema(
         raise ValueError("Audit metadata schema must inherit from AuditMetadataBase.")
     if schema_cls.model_config.get("extra") != "forbid":
         raise ValueError("Audit metadata schema must forbid unknown extra fields.")
-    existing = AUDIT_METADATA_SCHEMAS.get(cleaned_action)
+    existing = AUDIT_METADATA_SCHEMAS.get(cleaned_action) or AUDIT_EXTENSION_SCHEMAS.get(
+        cleaned_action
+    )
     if existing is not None and existing is not schema_cls:
         raise ValueError(f"Audit action '{cleaned_action}' is already registered.")
-    AUDIT_METADATA_SCHEMAS[cleaned_action] = schema_cls
+    if cleaned_action in AUDIT_METADATA_SCHEMAS:
+        AUDIT_METADATA_SCHEMAS[cleaned_action] = schema_cls
+    else:
+        AUDIT_EXTENSION_SCHEMAS[cleaned_action] = schema_cls
+    if summary_builder is not None:
+        existing_builder = CUSTOM_AUDIT_SUMMARY_BUILDERS.get(cleaned_action)
+        if existing_builder is not None and existing_builder is not summary_builder:
+            raise ValueError(f"Audit summary builder for '{cleaned_action}' is already registered.")
+        CUSTOM_AUDIT_SUMMARY_BUILDERS[cleaned_action] = summary_builder
 
 
 def _contains_control_chars(value: str) -> bool:
@@ -519,7 +542,9 @@ def validate_audit_metadata(
 ) -> tuple[AuditMetadataBase, dict[str, Any]]:
     """Validate metadata against the action's strict allowlist and structural bounds."""
     action_key = action.value if isinstance(action, AuditAction) else action
-    schema_cls = AUDIT_METADATA_SCHEMAS.get(action_key)
+    schema_cls = AUDIT_METADATA_SCHEMAS.get(action_key) or AUDIT_EXTENSION_SCHEMAS.get(
+        action_key
+    )
     if schema_cls is None:
         raise ValueError(f"Unregistered audit action '{action_key}'.")
 
@@ -559,7 +584,7 @@ def validate_rendered_summary(summary: str) -> str:
 
 
 def build_audit_summary(
-    action: AuditAction,
+    action: AuditAction | str,
     outcome: AuditOutcome,
     meta: AuditMetadataBase,
 ) -> str:
@@ -715,6 +740,12 @@ def build_audit_summary(
             f"AI action blocked deterministically "
             f"(agent={meta.agent_name}, rule={meta.policy_rule}, reason={meta.outcome_reason})."
         )
+    elif (
+        (action.value if isinstance(action, AuditAction) else str(action))
+        in CUSTOM_AUDIT_SUMMARY_BUILDERS
+    ):
+        action_key = action.value if isinstance(action, AuditAction) else str(action)
+        text = CUSTOM_AUDIT_SUMMARY_BUILDERS[action_key](meta, outcome)
     else:  # pragma: no cover - defensive fallback if new schema registered externally
         raise ValueError(f"No fixed summary template registered for action '{action}'.")
 
