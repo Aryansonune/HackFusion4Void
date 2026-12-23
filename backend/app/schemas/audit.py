@@ -90,6 +90,8 @@ APPROVED_AUDIT_ROUTE_NAMES: frozenset[str] = frozenset(
         "list_duplicate_groups_endpoint",
         "get_duplicate_group_endpoint",
         "link_duplicate_member_endpoint",
+        "list_sla_alerts_endpoint",
+        "escalate_grievance_endpoint",
     }
 )
 

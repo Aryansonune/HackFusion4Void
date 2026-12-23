@@ -50,6 +50,12 @@ from app.models.knowledge import (
     KnowledgeEmbeddingStatus,
     KnowledgeSourceOrigin,
 )
+from app.models.sla_escalation import (
+    SlaDispatchOutcome,
+    SlaEscalation,
+    SlaEscalationActionType,
+    SlaEscalationStatus,
+)
 from app.models.triage_recommendation import GrievanceTriageRecommendation
 from app.models.user import User, UserRole
 
@@ -91,6 +97,10 @@ __all__ = [
     "IntakeUrgencyLevel",
     "MockGrievanceHistory",
     "ResolutionActor",
+    "SlaDispatchOutcome",
+    "SlaEscalation",
+    "SlaEscalationActionType",
+    "SlaEscalationStatus",
     "User",
     "UserRole",
 ]

@@ -368,7 +368,7 @@ def test_migration_0005_constraints_triggers_and_postgresql_ddl(tmp_path: Path) 
     assert isinstance(AuditLog.metadata_json.type.dialect_impl(postgresql.dialect()), JSONB)
     revisions = {rev.revision for rev in ScriptDirectory.from_config(pg_cfg).walk_revisions()}
     assert "0005_phase3_audit_logs" in revisions
-    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0009_phase45_duplicate_detection"
+    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0010_phase46_sla_escalations"
 
     # Downgrade cleanly back to 0004
     command.downgrade(cfg, "0004_phase3_lifecycle")
@@ -397,6 +397,7 @@ def test_metadata_allowlists_registries_bounds_and_summary_injection(
         intake,
         knowledge,
         officer_grievances,
+        sla_actions,
     )
 
     discovered = {"health_check"}
@@ -412,6 +413,7 @@ def test_metadata_allowlists_registries_bounds_and_summary_injection(
         officer_grievances,
         admin_grievances,
         admin_audit_logs,
+        sla_actions,
     ):
         for route in mod.router.routes:
             discovered.add(route.name)
