@@ -1,6 +1,6 @@
 # Security and Privacy Architecture
 
-> **Status:** Phases 1–4.4 Committed (`5455c0b`); Phase 4.5 Deterministic Duplicate Detection & Grouping Implemented (Uncommitted); Phase 4.6+ Planned (Not Started). Not a production-readiness certification.
+> **Status:** Phases 1–4.5 Committed (`1e42048`); Phase 4.6 SLA Intelligence, Mock Escalation, Dispute Lifecycle, Optional Langfuse & Operational UI Implemented (Uncommitted); Stage 6 Verdict: `PASS WITH LIMITATIONS`. Not a production-readiness certification.
 
 ## 1. Core Governance Invariant
 
@@ -177,3 +177,17 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - Strict `extra="forbid"` schemas (`DUPLICATE_DETECTION_RUN`, `DUPLICATE_GROUP_CREATED`, `DUPLICATE_GRIEVANCE_LINKED`, `DUPLICATE_ACCESS_DENIED`) record only non-PII IDs, counts, thresholds, scores, and reason codes.
 - **Remaining Verification Gaps:**
   - Live PostgreSQL migration `0009`, `grs_app_runtime` grants on `duplicate_groups`/`duplicate_group_members`, and the 15-test live PG suite remain **pending**.
+
+## 14. Phase 4 Section 4.6 SLA Alerts, Mock Escalation, Observability & Operational UI Controls
+
+- **Mock-Only Escalation & DB Idempotency (`0010_phase46_sla_escalations`, `action_webhook_service.py`):**
+  - Enforces `CHECK is_mock_dispatch IS TRUE` and partial unique index `uq_sla_escalations_one_active` on `(grievance_id, action_type) WHERE status = 'ACTIVE'`; never performs outbound HTTP requests or mutates grievance status.
+  - `GET /api/v1/sla/alerts` and `POST /api/v1/grievances/{grievance_id}/escalate` enforce `OFFICER`/`ADMIN` RBAC, department scoping, and sensitive-grievance clearance (`403` + `SLA_ACCESS_DENIED` logged outside non-reentrant `sqlite_write_lock` after `db.rollback()`).
+  - `SLA_ESCALATION_DISPATCHED` records receive `AuditRetentionClass.PROTECTED` when touching sensitive/identity-hiding grievances.
+  - Active escalations are marked `RESOLVED` atomically when a grievance transitions to `RESOLVED`, `CLOSED`, or `REJECTED` (preserving history; never auto-escalating on `REOPEN`).
+- **Optional Langfuse Privacy Allowlist (`backend/app/ai/observability.py`):**
+  - Disabled by default (`LANGFUSE_ENABLED=false`, lazy optional SDK); closed `ALLOWED_TRACE_METADATA_KEYS` allowlist drops PII/raw prompts; complete suppression when `policy_sensitive` or `policy_identity_hiding` is `True`; trace URLs require explicit config and `authorized=True`.
+- **Frontend Role Isolation (`frontend/src/App.tsx`, `OperationsWorkspace.tsx`):**
+  - `CITIZEN` sees only `IntakeWorkspace`; `OFFICER` has read-only dispute visibility (no adjudication controls); `ADMIN` requires explicit confirmation for `REOPEN`/`CLOSE`/`REJECT`; unknown roles fail closed.
+- **Unverified Integrations:**
+  - Live PostgreSQL (`0007`–`0010`), live Langfuse deployment, live `GEMINI_API_KEY` calls, `pgvector`, and browser E2E tests remain **unverified**.

@@ -653,14 +653,22 @@ The live PostgreSQL verification timeline on `127.0.0.1:55432/grievance_test` pr
 
 ---
 
-## 13. Post-Commit Addendum: Phase 4.5 Deterministic Duplicate Grievance Detection & Grouping (Uncommitted)
+## 13. Post-Commit Addendum: Phase 4.5 Deterministic Duplicate Grievance Detection & Grouping (Committed at `1e42048`)
 
-- **Implementation (Uncommitted):** See [ADR 0007](../architecture-decisions/0007-phase4-duplicate-detection.md).
+- **Implementation (Committed at `1e42048`):** See [ADR 0007](../architecture-decisions/0007-phase4-duplicate-detection.md).
   - Migration `0009_phase45_duplicate_detection` adds `duplicate_groups` and `duplicate_group_members` (`FK RESTRICT`, `UNIQUE (group_id, grievance_id)`) without altering `grievances` or `0003` immutability triggers.
-  - Deterministic weighted scorer (`category=0.25`, `department=0.20`, `location=0.20`, `keywords=0.25`, `time_proximity=0.10`) with configurable thresholds (`0.45` / `0.75` / `30` days), explainable matching reasons, and safe handling of missing fields.
-  - Five routes under `/api/v1`: `POST /grievances/{grievance_id}/duplicates/detect`, `POST/GET /duplicate-groups`, `GET /duplicate-groups/{group_id}`, `POST /duplicate-groups/{group_id}/members` with RBAC, department isolation, sensitive-clearance gating, and PII-safe audits (`DUPLICATE_DETECTION_RUN`, `DUPLICATE_GROUP_CREATED`, `DUPLICATE_GRIEVANCE_LINKED`, `DUPLICATE_ACCESS_DENIED`).
-- **Verified Offline Results:**
-  - Focused duplicate tests: `4 passed in 8.17s`.
-  - Full backend offline suite: `171 passed, 15 skipped, 0 failed` (`257.92s`).
-  - Alembic head: `0009_phase45_duplicate_detection (head)`; offline PostgreSQL DDL compiled cleanly for `0008 -> 0009`.
-- **Remaining Pending Verification:** Live PostgreSQL migrations `0007`–`0009`, `grs_app_runtime` grants, 15-test live PG suite, semantic/multilingual duplicate matching (future `pgvector`), and Officer/Admin UI. Not production-ready.
+  - Includes independent audit remediations: all-member RBAC/clearance enforcement, `existing_group_id` non-leakage, lock-safe denial auditing outside non-reentrant `sqlite_write_lock`, `PROTECTED` retention, and PII-like token filtering in `matching_reasons`.
+- **Verified Offline Results:** Full backend suite `172 passed, 15 skipped, 0 failed` (`245.78s`).
+
+---
+
+## 14. Post-Commit Addendum: Phase 4.6 SLA Intelligence, Mock Escalation, Dispute Lifecycle, Optional Langfuse & Operational UI (Uncommitted)
+
+- **Implementation (Uncommitted):** See [ADR 0008](../architecture-decisions/0008-phase4-sla-escalation-observability-and-ui.md).
+  - Migration `0010_phase46_sla_escalations` (`down_revision = "0009_phase45_duplicate_detection"`) adds `sla_escalations` with `CHECK is_mock_dispatch IS TRUE` and partial unique index `uq_sla_escalations_one_active`.
+  - Pure deterministic SLA engine (`backend/app/ai/sla_engine.py`), RBAC-scoped `GET /api/v1/sla/alerts` and mock-only `POST /api/v1/grievances/{grievance_id}/escalate`, atomic `_resolve_active_sla_escalations()` on `RESOLVED`/`CLOSED`/`REJECTED`, optional failure-isolated Langfuse sink (`backend/app/ai/observability.py`), and role-based React `OperationsWorkspace`.
+- **Verified Offline Results (Stage 6 — `PASS WITH LIMITATIONS`):**
+  - Backend full suite: `187 passed, 15 skipped, 0 failed` (`235.79s`).
+  - Frontend: Vitest `12 passed (12)`, `tsc -b && vite build` passed (`263ms`), `oxlint` `0 warnings / 0 errors`.
+  - Alembic head: `0010_phase46_sla_escalations (head)`; offline PG DDL compiled cleanly for `0009 -> 0010`.
+- **Explicitly Unverified:** Live PostgreSQL (`0007`–`0010`), live Langfuse, live Gemini, `pgvector`, and browser E2E tests. Not production-ready.

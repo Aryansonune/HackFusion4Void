@@ -1,6 +1,6 @@
 # Evaluation Plan
 
-> **Status:** Phases 1–4.4 Committed (`5455c0b`); Phase 4.5 Deterministic Duplicate Detection & Grouping Implemented (Uncommitted); Phase 4.6+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks/SQLite; live Gemini/ASR/RAG, `pgvector` semantic retrieval, PostgreSQL verification of `0007`–`0009`, browser E2E, and production readiness are **NOT VERIFIED**.
+> **Status:** Phases 1–4.5 Committed (`1e42048`); Phase 4.6 Implemented (Uncommitted; Stage 6 Verdict: `PASS WITH LIMITATIONS`). All automated Phase 4 checks use deterministic mocks/SQLite; live PostgreSQL (`0007`–`0010`), live Langfuse, live Gemini/ASR/RAG, `pgvector` semantic retrieval, browser E2E, and production readiness are **NOT VERIFIED**.
 
 ## 1. Guiding Principles
 
@@ -77,3 +77,14 @@ Section 4.1 introduces deterministic verification foundations prior to implement
   - Live PostgreSQL migration `0009`, `grs_app_runtime` grants on `duplicate_groups`/`duplicate_group_members`, and the 15-test live PG integration suite.
   - Cross-language/paraphrase semantic duplicate detection (requires future `pgvector` multilingual embeddings).
   - Officer/Admin duplicate-review UI and browser E2E flows.
+
+## 8. Section 4.6 SLA Intelligence, Mock Escalation, Dispute Lifecycle, Observability & UI Verification
+
+- **Verified Offline Backend Suite (Stage 6):** **`187 passed, 15 skipped, 0 failed`** (`235.79s`; `15` opt-in PG tests skipped), including `6` Stage 1 SLA tests, `3` Stage 2 SLA alert/mock escalation tests, `1` Stage 3 dispute/escalation lifecycle test (+ `12` Phase 3 lifecycle regressions), and `5` Stage 4 Langfuse observability tests.
+- **Verified Frontend Suite:** Vitest **`12 passed (12)`** (`2` files: `5` `OperationsWorkspace` + `7` `IntakeWorkspace`), `tsc -b && vite build` passed (`263ms`), `oxlint` **`0 warnings and 0 errors`**.
+- **Explicitly NOT VERIFIED:**
+  - Live PostgreSQL migrations `0007`–`0010`, `grs_app_runtime` grants, and 15-test live PG suite.
+  - Live Langfuse SDK / deployment.
+  - Live `GEMINI_API_KEY` LLM/ASR/RAG calls.
+  - `pgvector` semantic retrieval.
+  - Browser E2E tests (e.g., Playwright).
