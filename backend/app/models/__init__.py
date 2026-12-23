@@ -11,6 +11,12 @@ from app.models.audit_log import (
 )
 from app.models.category_master import GrievanceCategoryMaster
 from app.models.department import DepartmentDirectory
+from app.models.duplicate import (
+    DuplicateGroup,
+    DuplicateGroupMember,
+    DuplicateGroupStatus,
+    DuplicateMemberRole,
+)
 from app.models.grievance import (
     Grievance,
     GrievanceLanguage,
@@ -58,6 +64,10 @@ __all__ = [
     "AuditResourceType",
     "AuditRetentionClass",
     "DepartmentDirectory",
+    "DuplicateGroup",
+    "DuplicateGroupMember",
+    "DuplicateGroupStatus",
+    "DuplicateMemberRole",
     "Grievance",
     "GrievanceAssignment",
     "GrievanceCategoryMaster",

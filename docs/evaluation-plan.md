@@ -1,6 +1,6 @@
 # Evaluation Plan
 
-> **Status:** Phases 1–4.3 Committed (`d52d3dd`); Phase 4.4 Knowledge Base & Keyword/Lexical RAG Implemented (Uncommitted; True Hybrid RAG Pending `pgvector`); Phase 4.5+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks; live Gemini/ASR/RAG, `pgvector` semantic retrieval, PostgreSQL verification of `0007`/`0008`, browser E2E, and production readiness are **NOT VERIFIED**.
+> **Status:** Phases 1–4.4 Committed (`5455c0b`); Phase 4.5 Deterministic Duplicate Detection & Grouping Implemented (Uncommitted); Phase 4.6+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks/SQLite; live Gemini/ASR/RAG, `pgvector` semantic retrieval, PostgreSQL verification of `0007`–`0009`, browser E2E, and production readiness are **NOT VERIFIED**.
 
 ## 1. Guiding Principles
 
@@ -64,3 +64,16 @@ Section 4.1 introduces deterministic verification foundations prior to implement
   - Live PostgreSQL migration `0008_phase44_knowledge_rag`, `grs_app_runtime` grants on `knowledge_documents`/`knowledge_chunks`, and the 15-test PG integration suite.
   - Live `GEMINI_API_KEY` RAG answer faithfulness, citation accuracy, and latency on real policy corpora.
   - Officer/Admin KB/RAG UI and browser E2E flows.
+
+## 7. Section 4.5 Deterministic Duplicate Detection & Grouping Verification
+
+- **Verified Offline Backend Suite (`backend/tests/test_phase4_duplicates.py` + full `pytest --tb=short -q`):** **`171 passed, 15 skipped, 0 failed`** (`257.92s`; `4 passed in 8.17s` focused duplicate tests). Covers:
+  - Deterministic additive scoring weights (`category=0.25`, `department=0.20`, `location=0.20`, `keywords=0.25`, `time_proximity=0.10`), configurable thresholds, repeatability, missing-field safety, and Unicode NFC normalization.
+  - Advisory detection (`advisory_only=True`, `auto_action_taken=False`), non-PII candidate projections, self-grouping `422`, human group creation, manual member linking, duplicate-link `409`, and intact original grievance verification.
+  - RBAC enforcement (`403` for citizens, cross-department officers, and un-cleared officers on sensitive grievances) with `DUPLICATE_ACCESS_DENIED` audit persistence.
+  - Zero citizen PII or raw complaint text in `audit_logs`.
+  - SQLite `0009_phase45_duplicate_detection` downgrade/upgrade round-trip and offline PostgreSQL DDL compilation (`0008 -> 0009`).
+- **Explicitly NOT VERIFIED:**
+  - Live PostgreSQL migration `0009`, `grs_app_runtime` grants on `duplicate_groups`/`duplicate_group_members`, and the 15-test live PG integration suite.
+  - Cross-language/paraphrase semantic duplicate detection (requires future `pgvector` multilingual embeddings).
+  - Officer/Admin duplicate-review UI and browser E2E flows.

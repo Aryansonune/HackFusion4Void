@@ -638,9 +638,9 @@ The live PostgreSQL verification timeline on `127.0.0.1:55432/grievance_test` pr
 
 ---
 
-## 12. Post-Commit Addendum: Phase 4.4 Knowledge Base & Keyword/Lexical RAG (Uncommitted; Hybrid Pending `pgvector`)
+## 12. Post-Commit Addendum: Phase 4.4 Knowledge Base & Keyword/Lexical RAG (Committed at `5455c0b`; Hybrid Pending `pgvector`)
 
-- **Implementation (Uncommitted):** See [ADR 0006](../architecture-decisions/0006-phase4-knowledge-base-and-rag.md).
+- **Implementation (Committed at `5455c0b`):** See [ADR 0006](../architecture-decisions/0006-phase4-knowledge-base-and-rag.md).
   - Migration `0008_phase44_knowledge_rag` adds `knowledge_documents` and `knowledge_chunks` with version uniqueness, SHA-256 length checks, `source_origin`, `access_scope`, `status`, and `embedding_status` constraints (`FK RESTRICT`).
   - Honest `pgvector` status detection reports `KEYWORD_ONLY_PGVECTOR_UNAVAILABLE` (`semantic_retrieval_available=False`, `embedding_status="PENDING_PGVECTOR"`) because `pgvector` is absent from both `backend/.venv` and PostgreSQL 18.7 (`0` `*vector*` files). Includes deterministic, unit-tested `reciprocal_rank_fusion()` ready for future hybrid retrieval.
   - Six routes under `/api/v1`: Admin KB ingestion/list/version history/diagnostics (`/admin/knowledge/*`) and Officer/Admin RBAC-scoped search & grounded RAG Q&A (`/knowledge/search`, `/knowledge/rag-query`) with cross-dept `403`, strict citation validation (stripping fabricated IDs), low-evidence refusal, conflict detection, and PII-safe audits (`AI_KB_DOCUMENT_INGESTED`, `AI_RAG_CITATION_VALIDATION_FAILED`, `AI_RAG_ACCESS_DENIED`).
@@ -650,3 +650,17 @@ The live PostgreSQL verification timeline on `127.0.0.1:55432/grievance_test` pr
   - Frontend checks: Vitest `7 passed (7)`, `tsc -b && vite build` passed (`540ms`), `oxlint` `0 warnings / 0 errors`.
   - Alembic head: `0008_phase44_knowledge_rag (head)`; offline PostgreSQL DDL compiled cleanly for `0007 -> 0008`.
 - **Remaining Pending Verification:** Live PostgreSQL migrations `0007` & `0008`, `grs_app_runtime` grants, 15-test live PG integration suite, `pgvector` installation & semantic retrieval, live `GEMINI_API_KEY` RAG verification, and Officer/Admin UI. Not production-ready.
+
+---
+
+## 13. Post-Commit Addendum: Phase 4.5 Deterministic Duplicate Grievance Detection & Grouping (Uncommitted)
+
+- **Implementation (Uncommitted):** See [ADR 0007](../architecture-decisions/0007-phase4-duplicate-detection.md).
+  - Migration `0009_phase45_duplicate_detection` adds `duplicate_groups` and `duplicate_group_members` (`FK RESTRICT`, `UNIQUE (group_id, grievance_id)`) without altering `grievances` or `0003` immutability triggers.
+  - Deterministic weighted scorer (`category=0.25`, `department=0.20`, `location=0.20`, `keywords=0.25`, `time_proximity=0.10`) with configurable thresholds (`0.45` / `0.75` / `30` days), explainable matching reasons, and safe handling of missing fields.
+  - Five routes under `/api/v1`: `POST /grievances/{grievance_id}/duplicates/detect`, `POST/GET /duplicate-groups`, `GET /duplicate-groups/{group_id}`, `POST /duplicate-groups/{group_id}/members` with RBAC, department isolation, sensitive-clearance gating, and PII-safe audits (`DUPLICATE_DETECTION_RUN`, `DUPLICATE_GROUP_CREATED`, `DUPLICATE_GRIEVANCE_LINKED`, `DUPLICATE_ACCESS_DENIED`).
+- **Verified Offline Results:**
+  - Focused duplicate tests: `4 passed in 8.17s`.
+  - Full backend offline suite: `171 passed, 15 skipped, 0 failed` (`257.92s`).
+  - Alembic head: `0009_phase45_duplicate_detection (head)`; offline PostgreSQL DDL compiled cleanly for `0008 -> 0009`.
+- **Remaining Pending Verification:** Live PostgreSQL migrations `0007`–`0009`, `grs_app_runtime` grants, 15-test live PG suite, semantic/multilingual duplicate matching (future `pgvector`), and Officer/Admin UI. Not production-ready.

@@ -137,12 +137,14 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0008_phase44_knowledge_rag"
+_EXPECTED_ALEMBIC_HEAD = "0009_phase45_duplicate_detection"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
         "audit_logs",
         "department_directory",
+        "duplicate_group_members",
+        "duplicate_groups",
         "grievance_assignments",
         "grievance_category_master",
         "grievance_status_history",
@@ -193,6 +195,8 @@ def _truncate_operational_tables(migrator_engine: Engine) -> None:
         conn.execute(
             text(
                 "TRUNCATE TABLE "
+                "public.duplicate_group_members, "
+                "public.duplicate_groups, "
                 "public.knowledge_chunks, "
                 "public.knowledge_documents, "
                 "public.grievance_triage_recommendations, "

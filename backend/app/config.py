@@ -64,6 +64,12 @@ class Settings(BaseSettings):
     triage_low_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     triage_high_risk_priorities: list[str] = Field(default_factory=lambda: ["P1"])
 
+    # Phase 4.5 Deterministic Duplicate Grievance Detection thresholds
+    duplicate_similarity_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
+    duplicate_high_confidence_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    duplicate_time_window_days: int = Field(default=30, ge=1, le=365)
+    duplicate_max_candidates: int = Field(default=10, ge=1, le=50)
+
     @field_validator("ai_provider", "speech_provider")
     @classmethod
     def validate_ai_provider(cls, value: str) -> str:

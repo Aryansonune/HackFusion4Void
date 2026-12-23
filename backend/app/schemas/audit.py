@@ -85,6 +85,11 @@ APPROVED_AUDIT_ROUTE_NAMES: frozenset[str] = frozenset(
         "get_kb_diagnostics_endpoint",
         "search_kb_endpoint",
         "rag_query_endpoint",
+        "detect_duplicates_endpoint",
+        "create_duplicate_group_endpoint",
+        "list_duplicate_groups_endpoint",
+        "get_duplicate_group_endpoint",
+        "link_duplicate_member_endpoint",
     }
 )
 

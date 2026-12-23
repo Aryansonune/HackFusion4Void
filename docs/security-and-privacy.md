@@ -1,6 +1,6 @@
 # Security and Privacy Architecture
 
-> **Status:** Phases 1–4.3 Committed (`d52d3dd`); Phase 4.4 Knowledge Base & Keyword/Lexical RAG Implemented (Uncommitted; True Hybrid RAG Pending `pgvector`); Phase 4.5+ Planned (Not Started). Not a production-readiness certification.
+> **Status:** Phases 1–4.4 Committed (`5455c0b`); Phase 4.5 Deterministic Duplicate Detection & Grouping Implemented (Uncommitted); Phase 4.6+ Planned (Not Started). Not a production-readiness certification.
 
 ## 1. Core Governance Invariant
 
@@ -163,3 +163,17 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
 - **Remaining Verification Gaps:**
   - Live PostgreSQL migration `0008`, `grs_app_runtime` grants on `knowledge_documents`/`knowledge_chunks`, and the 15-test PG integration suite remain **pending**.
   - `pgvector` semantic retrieval is **unavailable** locally; live `GEMINI_API_KEY` RAG calls remain **NOT VERIFIED**.
+
+## 13. Phase 4 Section 4.5 Duplicate Grievance Detection & Grouping Controls
+
+- **Human-Only Grouping & Non-Destructive Preservation (`backend/app/services/duplicate_service.py`, `0009_phase45_duplicate_detection`):**
+  - Detection (`POST /api/v1/grievances/{grievance_id}/duplicates/detect`) is strictly advisory (`advisory_only=True`, `auto_action_taken=False`).
+  - Grouping (`POST /api/v1/duplicate-groups`, `POST /api/v1/duplicate-groups/{group_id}/members`) requires an authorized `OFFICER` or `ADMIN` human action and never modifies `grievances.status`, `resolution_actor`, `ai_auto_closed`, or original complaint records.
+- **RBAC, Department Isolation & Sensitive Clearance:**
+  - Citizens are denied (`403`) on all Phase 4.5 endpoints.
+  - Officers are strictly restricted to their own `department_id`; protected (`policy_sensitive` or `policy_identity_hiding`) grievances additionally require `can_handle_sensitive=True` (otherwise `403` + `DUPLICATE_ACCESS_DENIED`).
+- **PII-Safe Candidate Projections & Auditing (`backend/app/ai/duplicate_audit.py`):**
+  - Candidate API responses omit `citizen_user_id` and raw `complaint_text`.
+  - Strict `extra="forbid"` schemas (`DUPLICATE_DETECTION_RUN`, `DUPLICATE_GROUP_CREATED`, `DUPLICATE_GRIEVANCE_LINKED`, `DUPLICATE_ACCESS_DENIED`) record only non-PII IDs, counts, thresholds, scores, and reason codes.
+- **Remaining Verification Gaps:**
+  - Live PostgreSQL migration `0009`, `grs_app_runtime` grants on `duplicate_groups`/`duplicate_group_members`, and the 15-test live PG suite remain **pending**.
