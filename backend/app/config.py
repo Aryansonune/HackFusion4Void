@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     duplicate_time_window_days: int = Field(default=30, ge=1, le=365)
     duplicate_max_candidates: int = Field(default=10, ge=1, le=50)
 
+    # Phase 4.6 Optional Langfuse Observability (disabled by default; SDK optional)
+    langfuse_enabled: bool = Field(default=False)
+    langfuse_public_key: str | None = Field(default=None, repr=False)
+    langfuse_secret_key: str | None = Field(default=None, repr=False)
+    langfuse_base_url: str | None = Field(default=None)
+    langfuse_environment: str = Field(default="development")
+
     @field_validator("ai_provider", "speech_provider")
     @classmethod
     def validate_ai_provider(cls, value: str) -> str:
