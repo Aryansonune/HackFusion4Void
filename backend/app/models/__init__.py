@@ -36,6 +36,14 @@ from app.models.intake_draft import (
     IntakeTurnRole,
     IntakeUrgencyLevel,
 )
+from app.models.knowledge import (
+    KnowledgeAccessScope,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    KnowledgeDocumentStatus,
+    KnowledgeEmbeddingStatus,
+    KnowledgeSourceOrigin,
+)
 from app.models.triage_recommendation import GrievanceTriageRecommendation
 from app.models.user import User, UserRole
 
@@ -59,6 +67,12 @@ __all__ = [
     "GrievanceStatusHistory",
     "GrievanceTriageRecommendation",
     "HistoryActorType",
+    "KnowledgeAccessScope",
+    "KnowledgeChunk",
+    "KnowledgeDocument",
+    "KnowledgeDocumentStatus",
+    "KnowledgeEmbeddingStatus",
+    "KnowledgeSourceOrigin",
     "IntakeDraft",
     "IntakeDraftStatus",
     "IntakeModality",

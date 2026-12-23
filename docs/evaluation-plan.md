@@ -1,6 +1,6 @@
 # Evaluation Plan
 
-> **Status:** Phases 1–4.2 Committed (`94d27d7`); Phase 4.3 Intelligent Triage & Routing Implemented (Uncommitted); Phase 4.4+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks; live Gemini/ASR, PostgreSQL verification of `0007`, browser E2E, and production readiness are **NOT VERIFIED**.
+> **Status:** Phases 1–4.3 Committed (`d52d3dd`); Phase 4.4 Knowledge Base & Keyword/Lexical RAG Implemented (Uncommitted; True Hybrid RAG Pending `pgvector`); Phase 4.5+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks; live Gemini/ASR/RAG, `pgvector` semantic retrieval, PostgreSQL verification of `0007`/`0008`, browser E2E, and production readiness are **NOT VERIFIED**.
 
 ## 1. Guiding Principles
 
@@ -49,3 +49,18 @@ Section 4.1 introduces deterministic verification foundations prior to implement
   - Live `GEMINI_API_KEY` triage classification accuracy, latency, and multilingual reasoning quality.
   - PostgreSQL migration `0007_phase43_triage_routing` execution, `grs_app_runtime` grants, and live 15-test PG integration suite (SQLite verification does not prove PostgreSQL migration correctness).
   - Admin triage review UI and browser E2E flows.
+
+## 6. Section 4.4 Knowledge Base & Keyword/Lexical RAG Verification (Hybrid Pending `pgvector`)
+
+- **Verified Offline Backend Suite (`backend/tests/test_phase4_rag.py` + full `pytest --tb=short -q`):** **`167 passed, 15 skipped, 0 failed`** (`234.05s`; `6 passed in 12.55s` focused RAG tests). Covers:
+  - Ingestion validation, `200_000`-byte cap, SHA-256 hashing, deterministic overlapping chunking, and `reciprocal_rank_fusion()` unit behavior.
+  - Idempotent ingestion (`idempotent_skip=True`), version incrementing & automatic superseding of prior `ACTIVE` documents, and honest `pgvector` diagnostics (`KEYWORD_ONLY_PGVECTOR_UNAVAILABLE`).
+  - RBAC enforcement, cross-department `403` isolation (`AI_RAG_ACCESS_DENIED`), and offline lexical retrieval evaluation (`Recall@3` and latency assertions on synthetic documents).
+  - Strict citation verification stripping fabricated chunk IDs (`AI_RAG_CITATION_VALIDATION_FAILED`), low-evidence refusal, conflict detection, and PII-safe audit payloads.
+  - SQLite `0008_phase44_knowledge_rag` downgrade/upgrade round-trip and offline PostgreSQL DDL compilation (`0007 -> 0008`).
+- **Frontend Checks (Unchanged UI Scope):** Vitest `7 passed (7)`, `tsc -b && vite build` passed (`540ms`), `oxlint` `0 warnings, 0 errors`.
+- **Explicitly NOT VERIFIED:**
+  - True `pgvector` semantic retrieval and hybrid RRF quality (not installed locally in PostgreSQL 18.7 or `backend/.venv`).
+  - Live PostgreSQL migration `0008_phase44_knowledge_rag`, `grs_app_runtime` grants on `knowledge_documents`/`knowledge_chunks`, and the 15-test PG integration suite.
+  - Live `GEMINI_API_KEY` RAG answer faithfulness, citation accuracy, and latency on real policy corpora.
+  - Officer/Admin KB/RAG UI and browser E2E flows.

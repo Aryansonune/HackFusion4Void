@@ -16,6 +16,7 @@ from app.api.v1.categories import router as categories_router
 from app.api.v1.departments import router as departments_router
 from app.api.v1.grievances import router as grievances_router
 from app.api.v1.intake import router as intake_router
+from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.officer_grievances import router as officer_grievances_router
 from app.config import settings
 from app.core.correlation import CorrelationIdMiddleware
@@ -67,6 +68,7 @@ app.include_router(categories_router)
 app.include_router(departments_router)
 app.include_router(grievances_router)
 app.include_router(intake_router)
+app.include_router(knowledge_router)
 app.include_router(officer_grievances_router)
 app.include_router(admin_grievances_router)
 app.include_router(admin_audit_logs_router)

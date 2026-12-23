@@ -1,6 +1,6 @@
 # Security and Privacy Architecture
 
-> **Status:** Phases 1–4.2 Committed (`94d27d7`); Phase 4.3 Intelligent Triage & Routing Implemented (Uncommitted); Phase 4.4+ Planned (Not Started). Not a production-readiness certification.
+> **Status:** Phases 1–4.3 Committed (`d52d3dd`); Phase 4.4 Knowledge Base & Keyword/Lexical RAG Implemented (Uncommitted; True Hybrid RAG Pending `pgvector`); Phase 4.5+ Planned (Not Started). Not a production-readiness certification.
 
 ## 1. Core Governance Invariant
 
@@ -145,3 +145,21 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - Live PostgreSQL migration `0007`, `grs_app_runtime` grants on `grievance_triage_recommendations`, and the 15 PG integration tests have **not** yet been run for Phase 4.3.
   - SQLite migration verification does not prove PostgreSQL migration correctness.
   - Live `GEMINI_API_KEY` triage classification quality and latency remain **NOT VERIFIED**.
+
+## 12. Phase 4 Section 4.4 Knowledge Base & Keyword/Lexical RAG Controls (Hybrid Pending `pgvector`)
+
+- **RBAC Scoping & Cross-Department Isolation (`backend/app/api/v1/knowledge.py`, `backend/app/services/rag_service.py`):**
+  - Document ingestion, listing, version history, and diagnostics (`/api/v1/admin/knowledge/*`) require `ADMIN` role.
+  - Search and grounded RAG Q&A (`/api/v1/knowledge/search`, `/api/v1/knowledge/rag-query`) require `OFFICER` or `ADMIN` role; citizen callers are denied.
+  - Officers are restricted to permitted scopes (`PUBLIC_CITIZEN`, `OFFICER_ALL`, and their own department's `OFFICER_DEPARTMENT` documents); cross-department queries fail closed with `403` and record `AI_RAG_ACCESS_DENIED`.
+- **Honest `pgvector` Status & Source Attribution (`backend/app/ai/rag_retrieval.py`, `0008_phase44_knowledge_rag`):**
+  - `detect_pgvector_status()` honestly reports `KEYWORD_ONLY_PGVECTOR_UNAVAILABLE` (`semantic_retrieval_available=False`, `embedding_status="PENDING_PGVECTOR"`) because `pgvector` is absent from local PostgreSQL 18.7 and `backend/.venv`.
+  - All documents carry explicit `source_origin` (`SYNTHETIC_DEMO`, `OFFICIAL_POLICY`, `INTERNAL_SOP`) and `is_synthetic` metadata so demonstration material is never misrepresented as official policy.
+- **Strict Citation Validation & Low-Evidence Refusal:**
+  - Every citation returned by the RAG LLM call (`rag.grounded_policy_answer@v1`) is validated against retrieved chunk IDs; fabricated/unverified IDs are stripped and audited via `AI_RAG_CITATION_VALIDATION_FAILED`.
+  - Insufficient retrieved evidence triggers refusal rather than unsupported speculation; conflicting chunks are flagged.
+- **PII-Safe Auditability (`backend/app/ai/rag_audit.py`):**
+  - Strict `extra="forbid"` schemas (`AI_KB_DOCUMENT_INGESTED`, `AI_RAG_CITATION_VALIDATION_FAILED`, `AI_RAG_ACCESS_DENIED`) persist only non-PII metadata and deterministic summaries—never raw KB text, complaints, prompts, or credentials.
+- **Remaining Verification Gaps:**
+  - Live PostgreSQL migration `0008`, `grs_app_runtime` grants on `knowledge_documents`/`knowledge_chunks`, and the 15-test PG integration suite remain **pending**.
+  - `pgvector` semantic retrieval is **unavailable** locally; live `GEMINI_API_KEY` RAG calls remain **NOT VERIFIED**.

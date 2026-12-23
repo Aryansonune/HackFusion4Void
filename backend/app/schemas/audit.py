@@ -79,6 +79,12 @@ APPROVED_AUDIT_ROUTE_NAMES: frozenset[str] = frozenset(
         "append_voice_intake_turn_endpoint",
         "patch_intake_draft_endpoint",
         "confirm_intake_draft_endpoint",
+        "ingest_kb_document_endpoint",
+        "list_kb_documents_endpoint",
+        "list_kb_document_versions_endpoint",
+        "get_kb_diagnostics_endpoint",
+        "search_kb_endpoint",
+        "rag_query_endpoint",
     }
 )
 

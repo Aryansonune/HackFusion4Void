@@ -624,13 +624,29 @@ The live PostgreSQL verification timeline on `127.0.0.1:55432/grievance_test` pr
 
 ---
 
-## 11. Post-Commit Addendum: Phase 4.3 Intelligent Triage & Department Routing (Uncommitted)
+## 11. Post-Commit Addendum: Phase 4.3 Intelligent Triage & Department Routing (Committed at `d52d3dd`)
 
 - **Baseline Commit:** Phases 1–4.2 and Findings A–C were committed cleanly at `94d27d7` (`feat: add Phase 4.1 AI core and Phase 4.2 multilingual voice intake`).
-- **Phase 4.3 Implementation (Uncommitted):** See [ADR 0005](../architecture-decisions/0005-phase4-intelligent-triage-and-routing.md).
+- **Phase 4.3 Implementation (Committed at `d52d3dd`):** See [ADR 0005](../architecture-decisions/0005-phase4-intelligent-triage-and-routing.md).
   - Migration `0007_phase43_triage_routing` creates `grievance_triage_recommendations` without altering `0003` grievance immutability triggers.
   - Reuses `LLMGateway`, `PromptRegistry` (`triage.classify_and_route@v1`), and `redact_grievance_text()` (`STRICT_PROTECTED` for sensitive/identity-hiding cases) outside DB locks.
   - Deterministic policy layer (`backend/app/ai/triage_policy.py`) validates category/department taxonomies, enforces `P1`/`P2`/`P3` priority floors (never downgraded for low confidence), triggers mandatory human review (`confidence < 0.70`, `P1`, protected policies, uncertainty notes, cross-department suggestions, fallbacks), blocks auto-reject/auto-close, and provides deterministic fallback on AI failure.
-  - Admin-only endpoints: `POST /api/v1/admin/grievances/{grievance_id}/triage`, `GET /api/v1/admin/grievances/{grievance_id}/triage`, and `POST /api/v1/admin/grievances/{grievance_id}/triage/{triage_id}/review` (`ACCEPT`/`MODIFY`/`REJECT`) under `users -> grievances` lock order with `token_version` revalidation and PII-safe audits (`AI_TRIAGE_REQUESTED`, `AI_TRIAGE_GUARDRAIL_APPLIED`, `AI_TRIAGE_REVIEW_REQUIRED`, `AI_TRIAGE_REVIEWED`, `AI_GATEWAY_EXECUTED`, `AI_ASSIGNMENT_RECOMMENDED`).
+  - Admin-only endpoints: `POST /api/v1/admin/grievances/{grievance_id}/triage`, `GET /api/v1/admin/grievances/{grievance_id}/triage`, and `POST /api/v1/admin/grievances/{grievance_id}/triage/{triage_id}/review` (`ACCEPT`/`MODIFY`/`REJECT`; `ACCEPT` rejects override fields with `422`) under `users -> grievances` lock order with `token_version` revalidation and PII-safe audits (`AI_TRIAGE_REQUESTED`, `AI_TRIAGE_GUARDRAIL_APPLIED`, `AI_TRIAGE_REVIEW_REQUIRED`, `AI_TRIAGE_REVIEWED`, `AI_GATEWAY_EXECUTED`, `AI_ASSIGNMENT_RECOMMENDED`).
+  - Final Phase 4.3 commit: `d52d3dd17c759f13889bacd9da2a0f4104c93995` (22 files, `2371 insertions(+), 21 deletions(-)`).
 - **Reported Offline Verification:** Backend `161 passed, 15 skipped, 0 failed` (`18 passed` focused triage + audit); Alembic head `0007_phase43_triage_routing`; Frontend Vitest `7/7`, build passed, `oxlint` `0 warnings / 0 errors`.
 - **Remaining Pending Verification:** Live PostgreSQL migration `0007` + `grs_app_runtime` grants on `grievance_triage_recommendations` + 15 PG integration tests, and live `GEMINI_API_KEY` API verification. SQLite verification does not prove PostgreSQL migration correctness. Not production-ready.
+
+---
+
+## 12. Post-Commit Addendum: Phase 4.4 Knowledge Base & Keyword/Lexical RAG (Uncommitted; Hybrid Pending `pgvector`)
+
+- **Implementation (Uncommitted):** See [ADR 0006](../architecture-decisions/0006-phase4-knowledge-base-and-rag.md).
+  - Migration `0008_phase44_knowledge_rag` adds `knowledge_documents` and `knowledge_chunks` with version uniqueness, SHA-256 length checks, `source_origin`, `access_scope`, `status`, and `embedding_status` constraints (`FK RESTRICT`).
+  - Honest `pgvector` status detection reports `KEYWORD_ONLY_PGVECTOR_UNAVAILABLE` (`semantic_retrieval_available=False`, `embedding_status="PENDING_PGVECTOR"`) because `pgvector` is absent from both `backend/.venv` and PostgreSQL 18.7 (`0` `*vector*` files). Includes deterministic, unit-tested `reciprocal_rank_fusion()` ready for future hybrid retrieval.
+  - Six routes under `/api/v1`: Admin KB ingestion/list/version history/diagnostics (`/admin/knowledge/*`) and Officer/Admin RBAC-scoped search & grounded RAG Q&A (`/knowledge/search`, `/knowledge/rag-query`) with cross-dept `403`, strict citation validation (stripping fabricated IDs), low-evidence refusal, conflict detection, and PII-safe audits (`AI_KB_DOCUMENT_INGESTED`, `AI_RAG_CITATION_VALIDATION_FAILED`, `AI_RAG_ACCESS_DENIED`).
+- **Verified Offline Results:**
+  - Focused RAG tests: `6 passed in 12.55s`.
+  - Full backend offline suite: `167 passed, 15 skipped, 0 failed` (`234.05s`).
+  - Frontend checks: Vitest `7 passed (7)`, `tsc -b && vite build` passed (`540ms`), `oxlint` `0 warnings / 0 errors`.
+  - Alembic head: `0008_phase44_knowledge_rag (head)`; offline PostgreSQL DDL compiled cleanly for `0007 -> 0008`.
+- **Remaining Pending Verification:** Live PostgreSQL migrations `0007` & `0008`, `grs_app_runtime` grants, 15-test live PG integration suite, `pgvector` installation & semantic retrieval, live `GEMINI_API_KEY` RAG verification, and Officer/Admin UI. Not production-ready.

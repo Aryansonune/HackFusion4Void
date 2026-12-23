@@ -137,7 +137,7 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0007_phase43_triage_routing"
+_EXPECTED_ALEMBIC_HEAD = "0008_phase44_knowledge_rag"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
@@ -150,6 +150,8 @@ _EXPECTED_PUBLIC_TABLES = frozenset(
         "grievances",
         "intake_drafts",
         "intake_turns",
+        "knowledge_chunks",
+        "knowledge_documents",
         "mock_grievance_history",
         "users",
     }
@@ -191,6 +193,8 @@ def _truncate_operational_tables(migrator_engine: Engine) -> None:
         conn.execute(
             text(
                 "TRUNCATE TABLE "
+                "public.knowledge_chunks, "
+                "public.knowledge_documents, "
                 "public.grievance_triage_recommendations, "
                 "public.intake_turns, "
                 "public.intake_drafts, "
