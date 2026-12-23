@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     speech_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
     intake_max_turns: int = Field(default=20, ge=2, le=50)
 
+    # Phase 4.3 Intelligent Triage & Department Routing thresholds
+    triage_low_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+    triage_high_risk_priorities: list[str] = Field(default_factory=lambda: ["P1"])
+
     @field_validator("ai_provider", "speech_provider")
     @classmethod
     def validate_ai_provider(cls, value: str) -> str:

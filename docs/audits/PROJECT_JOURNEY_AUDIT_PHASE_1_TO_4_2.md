@@ -621,3 +621,16 @@ The live PostgreSQL verification timeline on `127.0.0.1:55432/grievance_test` pr
   - *Existing:* `test_categories_and_departments.py` tests backend `CategoryCitizenResponse`; `IntakeWorkspace.test.tsx:36` mocks `responsible_department_name`.
   - *Missing:* Contract alignment test / corrected Vitest fixture using `responsible_department` + `default_priority`.
 - **Minimal Safe Fix:** Rename `responsible_department_name` → `responsible_department` (and add `default_priority: string`) in [intake.ts](../../frontend/src/types/intake.ts#L42-L50) and [IntakeWorkspace.test.tsx](../../frontend/src/components/IntakeWorkspace.test.tsx#L29-L40).
+
+---
+
+## 11. Post-Commit Addendum: Phase 4.3 Intelligent Triage & Department Routing (Uncommitted)
+
+- **Baseline Commit:** Phases 1–4.2 and Findings A–C were committed cleanly at `94d27d7` (`feat: add Phase 4.1 AI core and Phase 4.2 multilingual voice intake`).
+- **Phase 4.3 Implementation (Uncommitted):** See [ADR 0005](../architecture-decisions/0005-phase4-intelligent-triage-and-routing.md).
+  - Migration `0007_phase43_triage_routing` creates `grievance_triage_recommendations` without altering `0003` grievance immutability triggers.
+  - Reuses `LLMGateway`, `PromptRegistry` (`triage.classify_and_route@v1`), and `redact_grievance_text()` (`STRICT_PROTECTED` for sensitive/identity-hiding cases) outside DB locks.
+  - Deterministic policy layer (`backend/app/ai/triage_policy.py`) validates category/department taxonomies, enforces `P1`/`P2`/`P3` priority floors (never downgraded for low confidence), triggers mandatory human review (`confidence < 0.70`, `P1`, protected policies, uncertainty notes, cross-department suggestions, fallbacks), blocks auto-reject/auto-close, and provides deterministic fallback on AI failure.
+  - Admin-only endpoints: `POST /api/v1/admin/grievances/{grievance_id}/triage`, `GET /api/v1/admin/grievances/{grievance_id}/triage`, and `POST /api/v1/admin/grievances/{grievance_id}/triage/{triage_id}/review` (`ACCEPT`/`MODIFY`/`REJECT`) under `users -> grievances` lock order with `token_version` revalidation and PII-safe audits (`AI_TRIAGE_REQUESTED`, `AI_TRIAGE_GUARDRAIL_APPLIED`, `AI_TRIAGE_REVIEW_REQUIRED`, `AI_TRIAGE_REVIEWED`, `AI_GATEWAY_EXECUTED`, `AI_ASSIGNMENT_RECOMMENDED`).
+- **Reported Offline Verification:** Backend `161 passed, 15 skipped, 0 failed` (`18 passed` focused triage + audit); Alembic head `0007_phase43_triage_routing`; Frontend Vitest `7/7`, build passed, `oxlint` `0 warnings / 0 errors`.
+- **Remaining Pending Verification:** Live PostgreSQL migration `0007` + `grs_app_runtime` grants on `grievance_triage_recommendations` + 15 PG integration tests, and live `GEMINI_API_KEY` API verification. SQLite verification does not prove PostgreSQL migration correctness. Not production-ready.

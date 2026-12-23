@@ -9,7 +9,7 @@ from app.ai.contracts import (
     PromptRenderResult,
 )
 from app.ai.errors import PromptNotFoundError, PromptRenderError
-from app.ai.prompts import FOUNDATION_PROMPTS, INTAKE_PROMPTS
+from app.ai.prompts import FOUNDATION_PROMPTS, INTAKE_PROMPTS, TRIAGE_PROMPTS
 
 _DISALLOWED_DELIMITER_RE = re.compile(
     r"</?untrusted_grievance_data[^>]*>",
@@ -40,7 +40,7 @@ class PromptRegistry:
         self._versions: dict[str, dict[str, PromptDefinition]] = {}
         self._latest_version: dict[str, str] = {}
         if load_defaults:
-            for prompt in (*FOUNDATION_PROMPTS, *INTAKE_PROMPTS):
+            for prompt in (*FOUNDATION_PROMPTS, *INTAKE_PROMPTS, *TRIAGE_PROMPTS):
                 self.register(prompt)
 
     def register(self, definition: PromptDefinition) -> None:

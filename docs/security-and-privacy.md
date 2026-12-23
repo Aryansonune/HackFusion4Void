@@ -1,6 +1,6 @@
 # Security and Privacy Architecture
 
-> **Status:** Phases 1–3 Committed (`6f6e676`); Phase 4.1–4.2 & Findings A–C Implemented (Uncommitted); Phase 4.3+ Planned (Not Started). Not a production-readiness certification.
+> **Status:** Phases 1–4.2 Committed (`94d27d7`); Phase 4.3 Intelligent Triage & Routing Implemented (Uncommitted); Phase 4.4+ Planned (Not Started). Not a production-readiness certification.
 
 ## 1. Core Governance Invariant
 
@@ -125,3 +125,23 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - Compressed audio formats (`MP3`, `OGG`, `WebM`, `MP4/M4A`, `FLAC`, `AAC`) rely on `5 MB` upload caps and optional client `duration_seconds` without server-side container duration parsing.
   - `intake_drafts` relies on service-layer `409` checks and runtime `DELETE` privilege omission rather than DB-level immutability triggers after `CONFIRMED_SUBMITTED`.
   - `backend/run_pg_tests_1_4.py` does not pass `--tb=short` by default unless supplied as an argument.
+
+## 11. Phase 4 Section 4.3 Intelligent Triage & Department Routing Controls
+
+- **Admin-Only Authorization & Lock Ordering (`backend/app/api/v1/admin_grievances.py`, `backend/app/services/triage_service.py`):**
+  - `POST /api/v1/admin/grievances/{grievance_id}/triage`, `GET /api/v1/admin/grievances/{grievance_id}/triage`, and `POST /api/v1/admin/grievances/{grievance_id}/triage/{triage_id}/review` require `ADMIN` role (`403` for `CITIZEN`/`OFFICER`).
+  - Write paths follow canonical `users -> grievances` row locks with locked `token_version` revalidation (`401` on stale sessions) and reject `CLOSED`/`REJECTED` grievances or already-reviewed recommendations (`409`).
+- **Deterministic Policy Guardrails Over Advisory AI (`backend/app/ai/triage_policy.py`):**
+  - AI recommendations run strictly outside DB transactions/locks using `STRICT_PROTECTED` redaction when `policy_sensitive` or `policy_identity_hiding` is true.
+  - `category_id` and `department_id` are validated against `grievance_category_master` and `department_directory`; missing/unapproved values fall back to authoritative defaults and require human review.
+  - Priority (`P1`/`P2`/`P3`) is never lowered below the Category Master / current grievance floor and never downgraded due to low confidence.
+  - Mandatory human review triggers on `confidence < triage_low_confidence_threshold` (`0.70` default), `P1` (`triage_high_risk_priorities`), uncertainty notes, cross-department suggestions, protected/sensitive/identity-hiding/human-review-required policies, and deterministic fallback (`fallback_used=True`).
+  - `ai_auto_rejected` and `ai_auto_closed` are always `False`; AI never mutates `grievances` directly without an authorized human reviewer `ACCEPT`/`MODIFY` decision.
+- **PII-Safe Auditability & Database Integrity (`backend/app/ai/triage_audit.py`, `0007_phase43_triage_routing`):**
+  - Strict `extra="forbid"` metadata schemas record `AI_TRIAGE_REQUESTED`, `AI_TRIAGE_GUARDRAIL_APPLIED`, `AI_TRIAGE_REVIEW_REQUIRED`, and `AI_TRIAGE_REVIEWED` alongside `AI_GATEWAY_EXECUTED` and `AI_ASSIGNMENT_RECOMMENDED` (reusing existing `PolicyRuleCode` literals).
+  - Raw complaint text, raw audio, emails, phones, API keys, unredacted PII, and full AI prompts are never written to `audit_logs`.
+  - Migration `0007_phase43_triage_routing` preserves all `0003` grievance immutability triggers and enforces `CHECK (NOT (fallback_used IS TRUE AND requires_human_review IS FALSE))`.
+- **Remaining Verification Gaps:**
+  - Live PostgreSQL migration `0007`, `grs_app_runtime` grants on `grievance_triage_recommendations`, and the 15 PG integration tests have **not** yet been run for Phase 4.3.
+  - SQLite migration verification does not prove PostgreSQL migration correctness.
+  - Live `GEMINI_API_KEY` triage classification quality and latency remain **NOT VERIFIED**.

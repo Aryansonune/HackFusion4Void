@@ -36,6 +36,7 @@ from app.models.intake_draft import (
     IntakeTurnRole,
     IntakeUrgencyLevel,
 )
+from app.models.triage_recommendation import GrievanceTriageRecommendation
 from app.models.user import User, UserRole
 
 __all__ = [
@@ -56,6 +57,7 @@ __all__ = [
     "GrievancePriority",
     "GrievanceStatus",
     "GrievanceStatusHistory",
+    "GrievanceTriageRecommendation",
     "HistoryActorType",
     "IntakeDraft",
     "IntakeDraftStatus",

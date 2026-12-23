@@ -1,6 +1,6 @@
 # Evaluation Plan
 
-> **Status:** Phases 1–3 Committed (`6f6e676`); Phase 4.1–4.2 & Findings A–C Implemented (Uncommitted); Phase 4.3+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks; live Gemini/ASR, browser E2E, and production readiness are **NOT VERIFIED**.
+> **Status:** Phases 1–4.2 Committed (`94d27d7`); Phase 4.3 Intelligent Triage & Routing Implemented (Uncommitted); Phase 4.4+ Planned (Not Started). All automated Phase 4 checks use deterministic mocks; live Gemini/ASR, PostgreSQL verification of `0007`, browser E2E, and production readiness are **NOT VERIFIED**.
 
 ## 1. Guiding Principles
 
@@ -39,3 +39,13 @@ Section 4.1 introduces deterministic verification foundations prior to implement
   - Live Gemini ASR speech transcription calls across all supported languages and noisy real-world rural audio.
   - Browser-based end-to-end testing (Playwright or equivalent).
   - Production deployment readiness or multi-worker load scaling.
+
+## 5. Section 4.3 Intelligent Triage & Department Routing Verification
+
+- **Reported Offline Backend Suite (`backend/tests/test_phase4_triage.py` + full `pytest --tb=short -q`):** `161 passed, 15 skipped, 0 failed` (`18 passed` focused with `test_audit_logs.py`). Covers strict `TriageModelOutput` validation (`P1`/`P2`/`P3`, bounded `0.0`–`1.0` confidence, `extra="forbid"`), taxonomy validation & hallucinated ID fallback, priority floor elevation without low-confidence downgrade, protected/sensitive/`P1` mandatory human review, provider unavailable/timeout/invalid-output deterministic fallback, no auto-reject/auto-close, PII-safe audit metadata, `ADMIN`-only RBAC (`403` for `CITIZEN`/`OFFICER`), human review `ACCEPT`/`MODIFY`/`REJECT` + double-review `409`, post-triage assignment/lifecycle compatibility, and SQLite `0007` upgrade/downgrade.
+- **Reported Frontend Checks (Unchanged UI Scope):** Vitest `7 passed`, `tsc -b && vite build` passed, `oxlint` `0 warnings, 0 errors`.
+- **Planned Quantitative Metrics (Once Live Evaluation Corpus Is Ready):** Category top-1 accuracy / macro-F1, department routing agreement with human reviewers, `P1` recall (zero false negatives on critical hazards), guardrail override rate, and fallback rate.
+- **Explicitly NOT VERIFIED:**
+  - Live `GEMINI_API_KEY` triage classification accuracy, latency, and multilingual reasoning quality.
+  - PostgreSQL migration `0007_phase43_triage_routing` execution, `grs_app_runtime` grants, and live 15-test PG integration suite (SQLite verification does not prove PostgreSQL migration correctness).
+  - Admin triage review UI and browser E2E flows.

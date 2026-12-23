@@ -1,8 +1,9 @@
 """Admin-only grievance operational queue, assignment, and dispute adjudication endpoints."""
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.orm import Session
 
+from app.ai import LLMGateway
 from app.api.deps import get_db, require_roles
 from app.models.grievance import GrievanceStatus
 from app.models.user import User, UserRole
@@ -14,11 +15,23 @@ from app.schemas.lifecycle import (
     build_admin_detail_response,
     build_admin_list_item,
 )
+from app.schemas.triage import (
+    TriageRecommendationListResponse,
+    TriageRecommendationResponse,
+    TriageReviewRequest,
+)
 from app.services.lifecycle_service import (
     admin_adjudicate_grievance,
     admin_assign_grievance,
     get_admin_grievance_detail,
     list_admin_grievances,
+)
+from app.services.triage_service import (
+    get_triage_llm_gateway,
+    list_grievance_triage_recommendations,
+    review_triage_recommendation,
+    run_grievance_triage,
+    to_triage_response,
 )
 
 router = APIRouter(prefix="/api/v1/admin/grievances", tags=["admin-grievances"])
@@ -90,6 +103,66 @@ def admin_assign_grievance_endpoint(
     )
 
 
+@router.post(
+    "/{grievance_id}/triage",
+    response_model=TriageRecommendationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def triage_grievance_endpoint(
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+    llm_gateway: LLMGateway = Depends(get_triage_llm_gateway),
+) -> TriageRecommendationResponse:
+    """Generate and persist an explainable, policy-guarded AI triage recommendation."""
+    rec = run_grievance_triage(
+        db,
+        acting_admin=acting_admin,
+        grievance_id=grievance_id,
+        llm_gateway=llm_gateway,
+    )
+    return to_triage_response(rec)
+
+
+@router.get(
+    "/{grievance_id}/triage",
+    response_model=TriageRecommendationListResponse,
+)
+def list_grievance_triage_endpoint(
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    _acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> TriageRecommendationListResponse:
+    """List persisted triage recommendations for a grievance newest-first."""
+    items = list_grievance_triage_recommendations(db, grievance_id=grievance_id)
+    return TriageRecommendationListResponse(
+        items=[to_triage_response(item) for item in items],
+        total=len(items),
+    )
+
+
+@router.post(
+    "/{grievance_id}/triage/{triage_id}/review",
+    response_model=TriageRecommendationResponse,
+)
+def review_grievance_triage_endpoint(
+    payload: TriageReviewRequest,
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    triage_id: str = Path(..., min_length=1, max_length=64),
+    acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> TriageRecommendationResponse:
+    """Human Admin accepts, modifies, or rejects a persisted triage recommendation."""
+    rec = review_triage_recommendation(
+        db,
+        acting_admin=acting_admin,
+        grievance_id=grievance_id,
+        triage_id=triage_id,
+        payload=payload,
+    )
+    return to_triage_response(rec)
+
+
 @router.post("/{grievance_id}/adjudicate", response_model=AdminGrievanceDetailResponse)
 def admin_adjudicate_grievance_endpoint(
     payload: AdminAdjudicateRequest,
@@ -109,3 +182,63 @@ def admin_adjudicate_grievance_endpoint(
         assignments=assignments,
         history=history,
     )
+
+
+@router.post(
+    "/{grievance_id}/triage",
+    response_model=TriageRecommendationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def triage_grievance_endpoint(
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+    llm_gateway: LLMGateway = Depends(get_triage_llm_gateway),
+) -> TriageRecommendationResponse:
+    """Generate and persist an explainable, policy-guarded AI triage recommendation."""
+    rec = run_grievance_triage(
+        db,
+        acting_admin=acting_admin,
+        grievance_id=grievance_id,
+        llm_gateway=llm_gateway,
+    )
+    return to_triage_response(rec)
+
+
+@router.get(
+    "/{grievance_id}/triage",
+    response_model=TriageRecommendationListResponse,
+)
+def list_grievance_triage_endpoint(
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    _acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> TriageRecommendationListResponse:
+    """List persisted triage recommendations for a grievance newest-first."""
+    items = list_grievance_triage_recommendations(db, grievance_id=grievance_id)
+    return TriageRecommendationListResponse(
+        items=[to_triage_response(item) for item in items],
+        total=len(items),
+    )
+
+
+@router.post(
+    "/{grievance_id}/triage/{triage_id}/review",
+    response_model=TriageRecommendationResponse,
+)
+def review_grievance_triage_endpoint(
+    payload: TriageReviewRequest,
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    triage_id: str = Path(..., min_length=1, max_length=64),
+    acting_admin: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> TriageRecommendationResponse:
+    """Human Admin accepts, modifies, or rejects a persisted triage recommendation."""
+    rec = review_triage_recommendation(
+        db,
+        acting_admin=acting_admin,
+        grievance_id=grievance_id,
+        triage_id=triage_id,
+        payload=payload,
+    )
+    return to_triage_response(rec)
