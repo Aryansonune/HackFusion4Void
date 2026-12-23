@@ -26,6 +26,7 @@ from app.models.grievance_status_history import (
     GrievanceStatusHistory,
     HistoryActorType,
 )
+from app.models.sla_escalation import SlaEscalation, SlaEscalationStatus
 from app.models.user import User, UserRole
 from app.schemas.lifecycle import (
     AdminAdjudicateAction,
@@ -104,6 +105,24 @@ def _lock_grievance(db: Session, grievance_id: str) -> Grievance | None:
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+
+
+def _resolve_active_sla_escalations(db: Session, grievance_id: str) -> int:
+    """Mark any ACTIVE mock SLA escalations RESOLVED when a grievance leaves active status.
+
+    Preserves escalation history rows and never auto-dispatches on subsequent reopen.
+    """
+    rows = list(
+        db.scalars(
+            select(SlaEscalation).where(
+                SlaEscalation.grievance_id == grievance_id,
+                SlaEscalation.status == SlaEscalationStatus.ACTIVE.value,
+            )
+        ).all()
+    )
+    for row in rows:
+        row.status = SlaEscalationStatus.RESOLVED.value
+    return len(rows)
 
 
 def _lock_active_assignments(db: Session, grievance_id: str) -> list[GrievanceAssignment]:
@@ -1188,6 +1207,7 @@ def officer_transition_grievance(
                 grievance.resolution_summary = payload.resolution_summary
                 grievance.resolution_actor = ResolutionActor.HUMAN_OFFICER.value
                 grievance.ai_auto_closed = False
+                _resolve_active_sla_escalations(db, grievance.grievance_id)
                 grievance.resolved_at = now
                 grievance.closed_at = None
                 grievance.updated_at = now
@@ -1351,6 +1371,7 @@ def citizen_confirm_resolution(
             grievance.status = GrievanceStatus.CLOSED.value
             grievance.closed_at = now
             grievance.updated_at = now
+            _resolve_active_sla_escalations(db, grievance.grievance_id)
 
             db.add(
                 GrievanceStatusHistory(
@@ -1721,6 +1742,7 @@ def admin_adjudicate_grievance(
                 grievance.status = GrievanceStatus.CLOSED.value
                 grievance.closed_at = now
                 grievance.updated_at = now
+                _resolve_active_sla_escalations(db, grievance.grievance_id)
 
                 db.add(
                     GrievanceStatusHistory(
@@ -1777,6 +1799,7 @@ def admin_adjudicate_grievance(
                 grievance.resolved_at = None
                 grievance.closed_at = None
                 grievance.updated_at = now
+                _resolve_active_sla_escalations(db, grievance.grievance_id)
 
                 db.add(
                     GrievanceStatusHistory(
