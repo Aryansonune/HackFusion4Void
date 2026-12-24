@@ -50,6 +50,10 @@ from app.models.knowledge import (
     KnowledgeEmbeddingStatus,
     KnowledgeSourceOrigin,
 )
+from app.models.resolution_recommendation import (
+    RecommendationStatus,
+    ResolutionRecommendation,
+)
 from app.models.sla_escalation import (
     SlaDispatchOutcome,
     SlaEscalation,
@@ -96,7 +100,9 @@ __all__ = [
     "IntakeTurnRole",
     "IntakeUrgencyLevel",
     "MockGrievanceHistory",
+    "RecommendationStatus",
     "ResolutionActor",
+    "ResolutionRecommendation",
     "SlaDispatchOutcome",
     "SlaEscalation",
     "SlaEscalationActionType",
