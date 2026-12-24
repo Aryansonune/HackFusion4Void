@@ -368,7 +368,7 @@ def test_migration_0005_constraints_triggers_and_postgresql_ddl(tmp_path: Path) 
     assert isinstance(AuditLog.metadata_json.type.dialect_impl(postgresql.dialect()), JSONB)
     revisions = {rev.revision for rev in ScriptDirectory.from_config(pg_cfg).walk_revisions()}
     assert "0005_phase3_audit_logs" in revisions
-    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0015_phase412_workflows"
+    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0016_phase413_automation"
 
     # Downgrade cleanly back to 0004
     command.downgrade(cfg, "0004_phase3_lifecycle")

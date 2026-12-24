@@ -1,6 +1,9 @@
 import { ApiClientError } from './intakeClient.ts'
 import type {
   AdminAdjudicatePayload,
+  AutomationHistoryResponse,
+  AutomationProposal,
+  AutomationTask,
   EditCommunicationDraftPayload,
   GenerateCommunicationPayload,
   GenerateRecommendationPayload,
@@ -12,6 +15,7 @@ import type {
   ResolutionRecommendationListResponse,
   ReviewCommunicationPayload,
   ReviewRecommendationPayload,
+  RuleEvaluationResponse,
   SlaAlertListResponse,
   SlaEscalationResponse,
   SubmitCommunicationReviewPayload,
@@ -290,5 +294,71 @@ export async function cancelWorkflowRun(
   return opsRequest<WorkflowRun>(
     `/api/v1/workflows/${encodeURIComponent(workflowRunId)}/cancel`,
     { method: 'POST', token, body: { reason: reason || null } },
+  )
+}
+
+export async function evaluateGrievanceAutomation(
+  token: string,
+  grievanceId: string,
+): Promise<RuleEvaluationResponse> {
+  return opsRequest<RuleEvaluationResponse>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/automation/evaluate`,
+    { method: 'POST', token, body: { create_tasks: true, create_proposals: true } },
+  )
+}
+
+export async function fetchAutomationTasks(
+  token: string,
+  grievanceId: string,
+): Promise<AutomationTask[]> {
+  return opsRequest<AutomationTask[]>(
+    `/api/v1/automation/tasks?grievance_id=${encodeURIComponent(grievanceId)}`,
+    { token },
+  )
+}
+
+export async function fetchActionProposals(
+  token: string,
+  grievanceId: string,
+): Promise<AutomationProposal[]> {
+  return opsRequest<AutomationProposal[]>(
+    `/api/v1/automation/proposals?grievance_id=${encodeURIComponent(grievanceId)}`,
+    { token },
+  )
+}
+
+export async function reviewActionProposal(
+  token: string,
+  proposalId: string,
+  decision: 'APPROVED' | 'REJECTED',
+  reviewComment?: string,
+): Promise<AutomationProposal> {
+  return opsRequest<AutomationProposal>(
+    `/api/v1/automation/proposals/${encodeURIComponent(proposalId)}/review`,
+    {
+      method: 'POST',
+      token,
+      body: { decision, review_comment: reviewComment || null },
+    },
+  )
+}
+
+export async function executeApprovedProposal(
+  token: string,
+  proposalId: string,
+): Promise<AutomationProposal> {
+  return opsRequest<AutomationProposal>(
+    `/api/v1/automation/proposals/${encodeURIComponent(proposalId)}/execute`,
+    { method: 'POST', token },
+  )
+}
+
+export async function fetchAutomationHistory(
+  token: string,
+  grievanceId: string,
+): Promise<AutomationHistoryResponse> {
+  return opsRequest<AutomationHistoryResponse>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/automation/history`,
+    { token },
   )
 }

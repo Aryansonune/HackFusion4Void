@@ -7,6 +7,7 @@ import {
   fetchOperationalGrievanceDetail,
   fetchSlaAlerts,
 } from '../api/operationsClient.ts'
+import { AutomationPanel } from './AutomationPanel.tsx'
 import { CommunicationPanel } from './CommunicationPanel.tsx'
 import {
   ResolutionRecommendationPanel,
@@ -99,6 +100,8 @@ export function OperationsWorkspace({
   const [commCase, setCommCase] = useState<CaseContextSummary | null>(null)
   // Phase 4.12 LangGraph Orchestration panel target
   const [workflowCase, setWorkflowCase] = useState<CaseContextSummary | null>(null)
+  // Phase 4.13 Controlled Workflow Automation panel target
+  const [automationCase, setAutomationCase] = useState<CaseContextSummary | null>(null)
 
   // Admin-only adjudication confirmation state
   const [pendingAdjudication, setPendingAdjudication] = useState<{
@@ -420,6 +423,21 @@ export function OperationsWorkspace({
                           >
                             Orchestrate
                           </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setAutomationCase({
+                                grievance_id: item.grievance_id,
+                                title: item.title,
+                                department_id: item.department_id,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Automation
+                          </button>
                           {item.has_active_escalation ? (
                             <span className="badge">Escalated</span>
                           ) : (
@@ -590,6 +608,22 @@ export function OperationsWorkspace({
                           >
                             Orchestrate
                           </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setAutomationCase({
+                                grievance_id: item.grievance_id,
+                                title: `${item.policy_category} — ${item.policy_subcategory}`,
+                                department_id: item.department_id,
+                                department_name: item.policy_department_name,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Automation
+                          </button>
                           {role === 'ADMIN' && (
                             <>
                               <button
@@ -720,11 +754,21 @@ export function OperationsWorkspace({
                             setCommCase(null)
                             setReviewCase(summary)
                           }}
-                          onOpenCommunication={(summary) => {
-                            setWorkflowCase(null)
-                            setReviewCase(null)
-                            setCommCase(summary)
-                          }}
+          onOpenCommunication={(summary) => {
+            setWorkflowCase(null)
+            setReviewCase(null)
+            setCommCase(summary)
+          }}
+        />
+      )}
+
+      {automationCase && (
+        <AutomationPanel
+          key={`auto-${automationCase.grievance_id}`}
+          token={token}
+          role={role}
+          caseSummary={automationCase}
+          onClose={() => setAutomationCase(null)}
         />
       )}
 

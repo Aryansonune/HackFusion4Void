@@ -379,3 +379,85 @@ export interface WorkflowHistoryResponse {
   workflow_status: WorkflowStatus
   events: WorkflowStageEvent[]
 }
+
+export type AutomationTaskStatus = 'OPEN' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
+export type ActionProposalStatus = 'PROPOSED' | 'APPROVED' | 'REJECTED' | 'EXECUTED' | 'FAILED'
+
+export interface AutomationTask {
+  task_id: string
+  grievance_id: string
+  department_id: string | null
+  assigned_officer_user_id: string | null
+  is_sensitive: boolean
+  task_type: string
+  rule_id: string
+  rule_version: string
+  explanation: string
+  priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
+  status: AutomationTaskStatus
+  due_at: string | null
+  idempotency_key: string
+  created_by_user_id: string
+  created_at: string
+  updated_at: string
+  completed_at: string | null
+}
+
+export interface AutomationProposal {
+  proposal_id: string
+  grievance_id: string
+  department_id: string | null
+  is_sensitive: boolean
+  action_type: string
+  rule_id: string
+  rule_version: string
+  reason: string
+  context: Record<string, unknown>
+  requires_approval: boolean
+  status: ActionProposalStatus
+  idempotency_key: string
+  proposed_by_user_id: string
+  reviewed_by_user_id: string | null
+  review_comment: string | null
+  reviewed_at: string | null
+  executed_by_user_id: string | null
+  executed_at: string | null
+  execution_outcome: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RuleEvaluationResponse {
+  grievance_id: string
+  matched_rules: Array<{
+    rule_id: string
+    rule_version: string
+    preconditions_summary: string
+    priority: string
+    action_type: string
+    task_type: string
+    requires_approval: boolean
+    reason: string
+    idempotency_key: string
+  }>
+  tasks_created: number
+  proposals_created: number
+  tasks: AutomationTask[]
+  proposals: AutomationProposal[]
+}
+
+export interface AutomationHistoryResponse {
+  grievance_id: string
+  events: Array<{
+    event_id: string
+    grievance_id: string
+    event_type: string
+    rule_id: string | null
+    rule_version: string | null
+    proposal_id: string | null
+    task_id: string | null
+    actor_user_id: string
+    summary: string
+    created_at: string
+  }>
+}

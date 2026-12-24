@@ -209,3 +209,9 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - `recommendation_gate_node` and `communication_gate_node` pause via `langgraph.types.interrupt()` and re-verify actual database approval state on resume (never trusting blind boolean flags).
 - **RBAC, Department & Sensitive-Case Isolation (`backend/app/agents/orchestration/service.py`):**
   - All `/api/v1/grievances/{id}/workflow*` and `/api/v1/workflows/{id}*` endpoints enforce `OFFICER`/`ADMIN` RBAC, department scope, `can_handle_sensitive` clearance, reauthorization on resume, and non-PII workflow audit events.
+
+## 15. Phase 4.13 Controlled Workflow Automation Controls
+- **Bounded Deterministic Rules (`backend/app/agents/automation/rules.py`):**
+  - Uses explicit versioned rules (`RULE_SLA_BREACHED_ESCALATION`, `RULE_SLA_AT_RISK_FOLLOW_UP`, `RULE_UNASSIGNED_GRIEVANCE_ROUTING`, `RULE_PENDING_RECOMMENDATION_REVIEW`, `RULE_EVIDENCE_GAP_FOLLOW_UP`, `RULE_COMMUNICATION_DRAFT_REVIEW`) with zero LLM-generated arbitrary execution.
+- **Approval-Gated Action Registry (`backend/app/agents/automation/service.py`):**
+  - High-impact actions are created in `PROPOSED` state, require authorized `APPROVED` review before execution, revalidate user authorization and non-terminal grievance status at execution time, emit non-PII `AUTOMATION_*` audit events, and prohibit autonomous rejection, closure, or citizen message dispatch.

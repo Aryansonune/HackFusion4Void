@@ -137,11 +137,14 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0015_phase412_workflows"
+_EXPECTED_ALEMBIC_HEAD = "0016_phase413_automation"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
         "audit_logs",
+        "automation_action_proposals",
+        "automation_execution_events",
+        "automation_tasks",
         "citizen_communications",
         "department_directory",
         "duplicate_group_members",

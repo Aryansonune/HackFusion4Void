@@ -9,6 +9,15 @@ from app.models.audit_log import (
     AuditResourceType,
     AuditRetentionClass,
 )
+from app.models.automation import (
+    ActionProposalStatus,
+    AutomationActionProposal,
+    AutomationActionType,
+    AutomationExecutionEvent,
+    AutomationTask,
+    AutomationTaskStatus,
+    AutomationTaskType,
+)
 from app.models.category_master import GrievanceCategoryMaster
 from app.models.communication import (
     CitizenCommunication,
@@ -80,6 +89,7 @@ from app.models.workflow import (
 )
 
 __all__ = [
+    "ActionProposalStatus",
     "AssignmentActorType",
     "AssignmentEndedReason",
     "AuditAction",
@@ -89,6 +99,12 @@ __all__ = [
     "AuditOutcome",
     "AuditResourceType",
     "AuditRetentionClass",
+    "AutomationActionProposal",
+    "AutomationActionType",
+    "AutomationExecutionEvent",
+    "AutomationTask",
+    "AutomationTaskStatus",
+    "AutomationTaskType",
     "CitizenCommunication",
     "CommunicationDeliveryStatus",
     "CommunicationLanguage",

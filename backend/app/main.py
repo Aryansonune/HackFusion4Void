@@ -12,6 +12,7 @@ from app.api.v1.admin_audit_logs import router as admin_audit_logs_router
 from app.api.v1.admin_grievances import router as admin_grievances_router
 from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.automation import router as automation_router
 from app.api.v1.categories import router as categories_router
 from app.api.v1.communications import router as communications_router
 from app.api.v1.departments import router as departments_router
@@ -79,6 +80,7 @@ app.include_router(sla_actions_router)
 app.include_router(recommendations_router)
 app.include_router(communications_router)
 app.include_router(workflows_router)
+app.include_router(automation_router)
 app.include_router(officer_grievances_router)
 app.include_router(admin_grievances_router)
 app.include_router(admin_audit_logs_router)

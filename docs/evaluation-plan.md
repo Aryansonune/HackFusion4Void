@@ -90,7 +90,10 @@ Section 4.1 introduces deterministic verification foundations prior to implement
   - Backend focused + regression batch: **`48 passed in 100.67s`** (`test_phase412_workflows.py` `5/5` including 3-process restart checkpoint persistence, `test_phase411_communications.py`, `test_phase49_recommendations.py`, `test_audit_logs.py`, `test_ai_foundation.py`).
   - Frontend Vitest: **`5 test files, 24 passed`** (`WorkflowOrchestrationPanel.test.tsx`: `2/2`), `oxlint` **`0 warnings and 0 errors`**, `tsc -b && vite build` passed (`530ms`).
   - Browser QA (`http://127.0.0.1:5173/` against isolated synthetic SQLite demo backend): verified workflow start, `WAITING_FOR_REVIEW`, stage progression, cross-panel navigation, and responsive layout with `0` horizontal overflow and `0` console errors across `1440×900`, `820×1180`, and `390×844`.
+- **Phase 4.13 Controlled Workflow Automation (Implemented, Mocked/SQLite):**
+  - Backend focused + regression batch: **`51 passed in 118.11s`** (`test_phase413_automation.py` `3/3`, `test_phase412_workflows.py` `5/5`, `test_phase411_communications.py`, `test_phase49_recommendations.py`, `test_audit_logs.py`, `test_ai_foundation.py`).
+  - Frontend Vitest: **`6 test files, 26 passed`** (`AutomationPanel.test.tsx`: `2/2`), `oxlint` **`0 warnings and 0 errors`**, `tsc -b && vite build` passed (`295ms`).
 - **Explicitly NOT VERIFIED:**
   - Live Langfuse SDK / deployment (`langfuse` absent from `backend/.venv`).
   - Live `GEMINI_API_KEY` LLM/ASR/RAG calls (placeholder key in `.env`).
-  - Live PostgreSQL `0015_phase412_workflows` migration, `pg_dump` backup, and `test_postgres_integration.py` (blocked in non-interactive agent shell without `grs_migrator`/`grs_app_runtime` passwords).
+  - Live PostgreSQL `0015_phase412_workflows` & `0016_phase413_automation` migrations, PostgreSQL durable checkpoint validation, and `test_postgres_integration.py` (blocked in non-interactive agent shell without `grs_migrator`/`grs_app_runtime` passwords).
