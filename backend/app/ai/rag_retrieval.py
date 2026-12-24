@@ -3,11 +3,15 @@
 from collections.abc import Sequence
 from datetime import date
 import importlib.util
+import logging
 import re
 from typing import Literal
 
 from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.ai.embedding_service import (
     EmbeddingError,
@@ -245,22 +249,32 @@ def retrieve_knowledge_chunks(
                 entities_by_id[chunk.chunk_id] = (chunk, doc)
 
         # 2. Vector search via cosine distance (<=> operator)
+        # Apply RBAC, status, validity window, and dept/category filters in SQL BEFORE LIMIT.
         try:
             emb_svc = embedding_service or get_embedding_service(force_mock=False)
             query_vector = emb_svc.embed_query(query_text)
-            cosine_dist = KnowledgeChunk.embedding.cosine_distance(query_vector)
-            vec_stmt = (
-                stmt.add_columns(cosine_dist.label("dist"))
-                .where(KnowledgeChunk.embedding.is_not(None))
-                .order_by(cosine_dist.asc(), KnowledgeChunk.chunk_id.asc())
-                .limit(candidate_k)
-            )
-            for chunk, doc, _dist in db.execute(vec_stmt).all():
-                vec_ranked_ids.append(chunk.chunk_id)
-                entities_by_id[chunk.chunk_id] = (chunk, doc)
-        except (EmbeddingError, Exception):
-            # If query embedding fails at runtime, fall back gracefully to FTS hits
+        except EmbeddingError:
+            # Provider unavailable / quota exhausted / missing key -> honest FTS fallback.
+            logger.warning("Embedding provider unavailable during RAG retrieval; falling back to FTS.")
             effective_mode = "KEYWORD_ONLY_PGVECTOR_UNAVAILABLE"
+        else:
+            try:
+                cosine_dist = KnowledgeChunk.embedding.cosine_distance(query_vector)
+                vec_stmt = (
+                    stmt.add_columns(cosine_dist.label("dist"))
+                    .where(KnowledgeChunk.embedding.is_not(None))
+                    .order_by(cosine_dist.asc(), KnowledgeChunk.chunk_id.asc())
+                    .limit(candidate_k)
+                )
+                with db.begin_nested():
+                    vec_rows = list(db.execute(vec_stmt).all())
+                for chunk, doc, _dist in vec_rows:
+                    vec_ranked_ids.append(chunk.chunk_id)
+                    entities_by_id[chunk.chunk_id] = (chunk, doc)
+            except SQLAlchemyError:
+                # Isolate DB error with savepoint so subsequent queries are never aborted (25P02).
+                logger.warning("pgvector similarity query failed; falling back to FTS.")
+                effective_mode = "KEYWORD_ONLY_PGVECTOR_UNAVAILABLE"
 
         # 3. Combine via Reciprocal Rank Fusion
         ranked_lists = [lst for lst in [fts_ranked_ids, vec_ranked_ids] if lst]

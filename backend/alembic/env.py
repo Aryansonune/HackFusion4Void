@@ -22,6 +22,15 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# Dialect-specific raw-SQL indexes managed directly in Alembic migrations.
+_MANAGED_PG_ONLY_INDEXES: frozenset[str] = frozenset({"ix_kb_chunks_embedding_hnsw"})
+
+
+def include_object(_obj, name, type_, _reflected, _compare_to) -> bool:
+    if type_ == "index" and name in _MANAGED_PG_ONLY_INDEXES:
+        return False
+    return True
+
 
 def get_database_url() -> str:
     """Resolve database URL from Alembic config override or application settings."""
@@ -43,6 +52,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=include_object,
         render_as_batch=url.startswith("sqlite"),
     )
 
@@ -67,6 +77,7 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
+            include_object=include_object,
             render_as_batch=url.startswith("sqlite"),
         )
 

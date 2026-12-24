@@ -33,6 +33,7 @@ class EmbeddingVectorType(TypeDecorator):
 
     impl = Text
     cache_ok = True
+    comparator_factory = Vector.comparator_factory
 
     def __init__(self, dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS) -> None:
         super().__init__()

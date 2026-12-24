@@ -42,6 +42,11 @@ class _FailingEmbeddingService(EmbeddingService):
         raise EmbeddingError("Simulated 429 quota exhaustion")
 
 
+def test_embedding_column_exposes_pgvector_cosine_distance_comparator() -> None:
+    """Regression test: EmbeddingVectorType must preserve Vector.comparator_factory."""
+    assert hasattr(KnowledgeChunk.embedding, "cosine_distance")
+
+
 def test_mock_embedding_service_dimensions_and_determinism() -> None:
     svc = MockEmbeddingService(dimensions=768)
     vec1 = svc.embed_query("Water pipe leakage")
