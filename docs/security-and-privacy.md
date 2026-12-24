@@ -215,3 +215,13 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - Uses explicit versioned rules (`RULE_SLA_BREACHED_ESCALATION`, `RULE_SLA_AT_RISK_FOLLOW_UP`, `RULE_UNASSIGNED_GRIEVANCE_ROUTING`, `RULE_PENDING_RECOMMENDATION_REVIEW`, `RULE_EVIDENCE_GAP_FOLLOW_UP`, `RULE_COMMUNICATION_DRAFT_REVIEW`) with zero LLM-generated arbitrary execution.
 - **Approval-Gated Action Registry (`backend/app/agents/automation/service.py`):**
   - High-impact actions are created in `PROPOSED` state, require authorized `APPROVED` review before execution, revalidate user authorization and non-terminal grievance status at execution time, emit non-PII `AUTOMATION_*` audit events, and prohibit autonomous rejection, closure, or citizen message dispatch.
+
+## 16. Phase 4.14 AI Evaluation & Observability Controls
+- **Synthetic-Only Non-Mutating Harness (`backend/app/ai/evals/harness.py`, `dataset.py`):**
+  - Evaluation runs execute strictly against the versioned 15-case synthetic dataset (`4.14.0-synthetic-v1`), redact synthetic text via `redact_grievance_text()` before `LLMGateway` calls, and never mutate `grievances` or operational citizen data.
+- **RBAC & Bounded Live Execution (`backend/app/api/v1/evaluations.py`):**
+  - `CITIZEN` callers are denied (`403`) on all `/api/v1/evaluations/*` and `/api/v1/observability/summary` endpoints.
+  - `OFFICER` callers are scoped to their own department and `can_handle_sensitive` clearance and are denied (`403`) from `mode="gemini"` live runs.
+  - Live `mode="gemini"` runs require `ADMIN` and are hard-capped at `MAX_LIVE_GEMINI_EVAL_CASES = 3`.
+- **Privacy-Safe Telemetry & Langfuse Isolation (`backend/app/ai/observability.py`, `audit.py`):**
+  - `EVALUATION_RUN_EXECUTED` and `EVALUATION_ACCESS_DENIED` audit events record non-PII metadata only; `LangfuseTelemetrySink` remains disabled by default (`langfuse_enabled=False`) and suppresses sensitive/identity-hiding traces.

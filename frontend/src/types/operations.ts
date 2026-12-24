@@ -461,3 +461,123 @@ export interface AutomationHistoryResponse {
     created_at: string
   }>
 }
+
+/** Phase 4.14 AI Evaluation & Observability contracts. */
+export type EvalMetricKind = 'RECOMMENDATION' | 'RAG' | 'WORKFLOW'
+export type EvalMetricStatus = 'PASS' | 'WARN' | 'FAIL' | 'NOT_EVALUATED'
+export type EvalMode = 'mock' | 'gemini'
+
+export interface StartEvaluationPayload {
+  mode?: EvalMode
+  max_cases?: number
+  baseline_run_id?: string | null
+  idempotency_key?: string | null
+}
+
+export interface EvalMetricItem {
+  name: string
+  kind: EvalMetricKind
+  value: number | null
+  status: EvalMetricStatus
+  definition: string
+}
+
+export interface EvalCaseResult {
+  case_id: string
+  scenario_type: string
+  language: string
+  department_id: string
+  is_sensitive: boolean
+  status: EvalMetricStatus
+  schema_valid: boolean
+  citation_valid: boolean
+  insufficient_evidence_match: boolean
+  expired_docs_excluded: boolean
+  unauthorized_docs_excluded: boolean
+  fallback_used: boolean
+  latency_ms: number
+  failure_reasons: string[]
+}
+
+export interface WorkflowQualitySummary {
+  status: EvalMetricStatus
+  total_runs: number
+  completed_runs: number
+  warning_runs: number
+  failed_runs: number
+  stage_success_rate: number | null
+  human_gate_preservation_rate: number | null
+  failure_categories: Record<string, number>
+}
+
+export interface EvaluationComparisonResult {
+  baseline_run_id: string | null
+  compatible: boolean
+  compatibility_status: 'COMPATIBLE' | 'NOT_AVAILABLE' | 'INCOMPATIBLE'
+  reason: string
+  regression_detected: boolean
+  regressed_metrics: string[]
+  metric_deltas: Record<string, number>
+}
+
+export interface EvaluationRunReport {
+  run_id: string
+  dataset_version: string
+  metric_schema_version: string
+  provider: string
+  model_name: string
+  mode: EvalMode
+  created_by_user_id: string
+  created_at: string
+  total_cases: number
+  passed_count: number
+  failed_count: number
+  warning_count: number
+  not_evaluated_count: number
+  recommendation_metrics: EvalMetricItem[]
+  rag_metrics: EvalMetricItem[]
+  workflow_metrics: WorkflowQualitySummary
+  case_results: EvalCaseResult[]
+  comparison: EvaluationComparisonResult
+  limitations: string[]
+  langfuse_enabled: boolean
+  idempotency_key: string | null
+}
+
+export interface EvaluationRunSummary {
+  run_id: string
+  dataset_version: string
+  provider: string
+  model_name: string
+  mode: EvalMode
+  created_at: string
+  total_cases: number
+  passed_count: number
+  failed_count: number
+  warning_count: number
+  regression_detected: boolean
+}
+
+export interface ObservabilityStageEvent {
+  trace_id: string
+  stage_name: string
+  provider: string
+  model_name: string
+  latency_ms: number
+  total_tokens: number
+  status: string
+  error_category: string | null
+  retry_count: number
+  fallback_used: boolean
+  recorded_at: string
+}
+
+export interface ObservabilitySummaryResponse {
+  langfuse_enabled: boolean
+  langfuse_configured: boolean
+  total_workflow_runs: number
+  total_eval_runs: number
+  recent_stage_events: ObservabilityStageEvent[]
+  workflow_quality: WorkflowQualitySummary
+  privacy_guarantees: string[]
+}

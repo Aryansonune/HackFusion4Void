@@ -9,6 +9,7 @@ import {
 } from '../api/operationsClient.ts'
 import { AutomationPanel } from './AutomationPanel.tsx'
 import { CommunicationPanel } from './CommunicationPanel.tsx'
+import { EvaluationObservabilityTab } from './EvaluationObservabilityTab.tsx'
 import {
   ResolutionRecommendationPanel,
   type CaseContextSummary,
@@ -69,7 +70,7 @@ export function OperationsWorkspace({
   role,
   onSignOut,
 }: OperationsWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<'sla' | 'disputes'>('sla')
+  const [activeTab, setActiveTab] = useState<'sla' | 'disputes' | 'eval'>('sla')
 
   // SLA alerts state
   const [alerts, setAlerts] = useState<SlaAlertItem[]>([])
@@ -290,6 +291,14 @@ export function OperationsWorkspace({
           onClick={() => setActiveTab('disputes')}
         >
           Disputed Cases ({disputes.length})
+        </button>
+        <button
+          type="button"
+          className={`tab ${activeTab === 'eval' ? 'active' : ''}`}
+          aria-pressed={activeTab === 'eval'}
+          onClick={() => setActiveTab('eval')}
+        >
+          AI Evaluation &amp; Observability
         </button>
       </nav>
 
@@ -720,6 +729,10 @@ export function OperationsWorkspace({
             </div>
           )}
         </section>
+      )}
+
+      {activeTab === 'eval' && (
+        <EvaluationObservabilityTab token={token} role={role} />
       )}
 
       {reviewCase && (

@@ -93,7 +93,11 @@ Section 4.1 introduces deterministic verification foundations prior to implement
 - **Phase 4.13 Controlled Workflow Automation (Implemented, Mocked/SQLite):**
   - Backend focused + regression batch: **`51 passed in 118.11s`** (`test_phase413_automation.py` `3/3`, `test_phase412_workflows.py` `5/5`, `test_phase411_communications.py`, `test_phase49_recommendations.py`, `test_audit_logs.py`, `test_ai_foundation.py`).
   - Frontend Vitest: **`6 test files, 26 passed`** (`AutomationPanel.test.tsx`: `2/2`), `oxlint` **`0 warnings and 0 errors`**, `tsc -b && vite build` passed (`295ms`).
+- **Phase 4.14 AI Evaluation & Observability (Implemented, Mocked/SQLite + Bounded Live Smoke):**
+  - Versioned 15-case synthetic dataset (`4.14.0-synthetic-v1`) covering EN/HI/MR multilingual, expired SOP exclusion, unauthorized department/sensitive exclusion, prompt-injection resilience, invalid structured output fallback, and insufficient evidence.
+  - Backend focused + regression batch: **`64 passed in 136.43s`** (`test_phase414_evaluations.py` `6/6`, `test_phase413_automation.py`, `test_phase412_workflows.py`, `test_phase411_communications.py`, `test_phase49_recommendations.py`, `test_audit_logs.py`, `test_ai_foundation.py`).
+  - Frontend Vitest: **`7 test files, 29 passed`** (`EvaluationObservabilityTab.test.tsx`: `2/2`), `oxlint` **`0 warnings and 0 errors`**, `tsc -b && vite build` passed (`382ms`).
+  - Bounded live Gemini smoke (`mode="gemini"`, `max_cases=1`, `EVAL-01`, `gemini-2.5-flash`): executed (`schema_valid=True`, `citation_valid=True`, `latency_ms=3143`, flagged `insufficient_evidence=True != expected False`).
 - **Explicitly NOT VERIFIED:**
-  - Live Langfuse SDK / deployment (`langfuse` absent from `backend/.venv`).
-  - Live `GEMINI_API_KEY` LLM/ASR/RAG calls (placeholder key in `.env`).
-  - Live PostgreSQL `0015_phase412_workflows` & `0016_phase413_automation` migrations, PostgreSQL durable checkpoint validation, and `test_postgres_integration.py` (blocked in non-interactive agent shell without `grs_migrator`/`grs_app_runtime` passwords).
+  - Live Langfuse SDK / deployment (`langfuse_enabled=False`, `langfuse_configured=False` in `.env`).
+  - Full dual-role `test_postgres_integration.py` run (blocked in non-interactive agent shell without `grs_migrator`/`grs_app_runtime` passwords).

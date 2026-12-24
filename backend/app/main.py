@@ -17,6 +17,7 @@ from app.api.v1.categories import router as categories_router
 from app.api.v1.communications import router as communications_router
 from app.api.v1.departments import router as departments_router
 from app.api.v1.duplicates import router as duplicates_router
+from app.api.v1.evaluations import router as evaluations_router
 from app.api.v1.grievances import router as grievances_router
 from app.api.v1.intake import router as intake_router
 from app.api.v1.knowledge import router as knowledge_router
@@ -81,6 +82,7 @@ app.include_router(recommendations_router)
 app.include_router(communications_router)
 app.include_router(workflows_router)
 app.include_router(automation_router)
+app.include_router(evaluations_router)
 app.include_router(officer_grievances_router)
 app.include_router(admin_grievances_router)
 app.include_router(admin_audit_logs_router)

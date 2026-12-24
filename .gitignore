@@ -21,3 +21,6 @@ frontend/.vite/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Runtime evaluation artifacts (Phase 4.14)
+data/evaluations/*.json

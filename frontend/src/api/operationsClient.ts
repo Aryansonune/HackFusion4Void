@@ -362,3 +362,41 @@ export async function fetchAutomationHistory(
     { token },
   )
 }
+
+export async function startEvaluationRun(
+  token: string,
+  payload: import('../types/operations').StartEvaluationPayload,
+): Promise<import('../types/operations').EvaluationRunReport> {
+  return opsRequest<import('../types/operations').EvaluationRunReport>(
+    '/api/v1/evaluations/runs',
+    { method: 'POST', token, body: payload },
+  )
+}
+
+export async function fetchEvaluationRuns(
+  token: string,
+): Promise<import('../types/operations').EvaluationRunSummary[]> {
+  return opsRequest<import('../types/operations').EvaluationRunSummary[]>(
+    '/api/v1/evaluations/runs',
+    { token },
+  )
+}
+
+export async function fetchEvaluationReport(
+  token: string,
+  runId: string,
+): Promise<import('../types/operations').EvaluationRunReport> {
+  return opsRequest<import('../types/operations').EvaluationRunReport>(
+    `/api/v1/evaluations/runs/${encodeURIComponent(runId)}`,
+    { token },
+  )
+}
+
+export async function fetchObservabilitySummary(
+  token: string,
+): Promise<import('../types/operations').ObservabilitySummaryResponse> {
+  return opsRequest<import('../types/operations').ObservabilitySummaryResponse>(
+    '/api/v1/observability/summary',
+    { token },
+  )
+}
