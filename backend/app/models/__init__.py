@@ -69,6 +69,15 @@ from app.models.sla_escalation import (
 )
 from app.models.triage_recommendation import GrievanceTriageRecommendation
 from app.models.user import User, UserRole
+from app.models.workflow import (
+    WorkflowApprovalGate,
+    WorkflowCheckpoint,
+    WorkflowRun,
+    WorkflowStage,
+    WorkflowStageEvent,
+    WorkflowStageStatus,
+    WorkflowStatus,
+)
 
 __all__ = [
     "AssignmentActorType",
@@ -121,4 +130,11 @@ __all__ = [
     "SlaEscalationStatus",
     "User",
     "UserRole",
+    "WorkflowApprovalGate",
+    "WorkflowCheckpoint",
+    "WorkflowRun",
+    "WorkflowStage",
+    "WorkflowStageEvent",
+    "WorkflowStageStatus",
+    "WorkflowStatus",
 ]

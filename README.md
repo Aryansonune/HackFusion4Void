@@ -35,9 +35,14 @@ Agentic AI-powered Intelligent Grievance Redressal System built with React + Typ
   - `pgvector` semantic retrieval (`pg_available_extensions` returned `[]` on PG 18.7; absent from `backend/.venv`).
   - Live Langfuse deployment / SDK integration (`langfuse` absent from `backend/.venv`).
   - Browser E2E tests (e.g., Playwright) and production deployment readiness.
-- **Phase 4.9–4.11 — Grounded Resolution Recommendations, Officer Review UI & Citizen Communication Intelligence:**
+- **Phase 4.9–4.11 — Grounded Resolution Recommendations, Officer Review UI & Citizen Communication Intelligence (Committed at `c5e76ee`):**
   - Migration `0013_phase49_recommendations` adds `resolution_recommendations`; migration `0014_phase411_communications` adds `citizen_communications` (`DRAFT → PENDING_REVIEW → APPROVED / REJECTED / NEEDS_REVISION → QUEUED → SENT / FAILED`).
   - Multilingual citizen updates in English (`en`), Hindi (`hi`), and Marathi (`mr`) grounded in verified case facts only, with deterministic fallback templates, `MockCommunicationDeliveryProvider` (`MOCK_DELIVERED`), and strict citizen-ownership filtering (`GET /api/v1/citizen/grievances/{grievance_id}/communications`).
+- **Phase 4.12 — LangGraph Agent Orchestration (Implemented, Uncommitted):**
+  - Integrates `langgraph==1.3.6` and `langgraph-checkpoint-postgres==3.3.0` (`backend/app/agents/orchestration/`) coordinating triage, duplicate detection, RAG, investigation context, grounded recommendations, and citizen communication drafting with mandatory HITL `interrupt()` gates (`RECOMMENDATION_REVIEW`, `COMMUNICATION_APPROVAL`).
+  - Migration `0015_phase412_workflows` adds `workflow_runs`, `workflow_checkpoints`, and `workflow_stage_events` with `DatabaseCheckpointSaver` durable persistence and least-privilege `grs_app_runtime` grants.
+  - Workflow completion (`COMPLETED` / `COMPLETED_WITH_WARNINGS`) never resolves, rejects, or closes a grievance. See [ADR 0009](docs/architecture-decisions/0009-phase412-langgraph-orchestration.md).
+  - Latest Phase 4.12 verification: backend focused + regression batch **`48 passed in 100.67s`** (`test_phase412_workflows.py`: `5/5` passed, including 3-process restart checkpoint persistence); frontend Vitest **`5 files, 24 passed`**, `oxlint` **`0 warnings, 0 errors`**, `tsc -b && vite build` passed; browser QA verified at `1440×900`, `820×1180`, and `390×844` with `0` console errors and `0` horizontal overflow. Live PostgreSQL `0015` migration/tests and live Gemini calls remain unverified (interactive PG credentials unavailable in agent shell).
 - **Scope Note:** No production readiness is claimed. All notifications, SMS/WhatsApp/email dispatches, and escalation webhooks are simulated only (`MockCommunicationDeliveryProvider` / `COMMUNICATION_DELIVERY_PROVIDER=mock`).
 
 ## Prerequisites (Verified)

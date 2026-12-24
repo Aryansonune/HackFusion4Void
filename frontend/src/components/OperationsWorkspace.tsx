@@ -12,6 +12,7 @@ import {
   ResolutionRecommendationPanel,
   type CaseContextSummary,
 } from './ResolutionRecommendationPanel.tsx'
+import { WorkflowOrchestrationPanel } from './WorkflowOrchestrationPanel.tsx'
 import type {
   AdminAdjudicateAction,
   OperationalGrievanceDetail,
@@ -96,6 +97,8 @@ export function OperationsWorkspace({
   const [reviewCase, setReviewCase] = useState<CaseContextSummary | null>(null)
   // Phase 4.11 Citizen Communication Workspace target
   const [commCase, setCommCase] = useState<CaseContextSummary | null>(null)
+  // Phase 4.12 LangGraph Orchestration panel target
+  const [workflowCase, setWorkflowCase] = useState<CaseContextSummary | null>(null)
 
   // Admin-only adjudication confirmation state
   const [pendingAdjudication, setPendingAdjudication] = useState<{
@@ -402,6 +405,21 @@ export function OperationsWorkspace({
                           >
                             Communicate
                           </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setWorkflowCase({
+                                grievance_id: item.grievance_id,
+                                title: item.title,
+                                department_id: item.department_id,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Orchestrate
+                          </button>
                           {item.has_active_escalation ? (
                             <span className="badge">Escalated</span>
                           ) : (
@@ -556,6 +574,22 @@ export function OperationsWorkspace({
                           >
                             Communicate
                           </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setWorkflowCase({
+                                grievance_id: item.grievance_id,
+                                title: `${item.policy_category} — ${item.policy_subcategory}`,
+                                department_id: item.department_id,
+                                department_name: item.policy_department_name,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Orchestrate
+                          </button>
                           {role === 'ADMIN' && (
                             <>
                               <button
@@ -671,6 +705,26 @@ export function OperationsWorkspace({
           role={role}
           caseSummary={commCase}
           onClose={() => setCommCase(null)}
+        />
+      )}
+
+      {workflowCase && (
+        <WorkflowOrchestrationPanel
+          key={`wf-${workflowCase.grievance_id}`}
+          token={token}
+          role={role}
+          caseSummary={workflowCase}
+          onClose={() => setWorkflowCase(null)}
+                          onOpenRecommendation={(summary) => {
+                            setWorkflowCase(null)
+                            setCommCase(null)
+                            setReviewCase(summary)
+                          }}
+                          onOpenCommunication={(summary) => {
+                            setWorkflowCase(null)
+                            setReviewCase(null)
+                            setCommCase(summary)
+                          }}
         />
       )}
 

@@ -201,3 +201,11 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
 - **Human Approval & Delivery Honesty (`backend/app/services/communication_delivery.py`):**
   - Citizens can access only `APPROVED`, `QUEUED`, or `SENT` records for their own grievances via `GET /api/v1/citizen/grievances/{grievance_id}/communications` (`CitizenCommunicationPublicResponse` strips drafts, review comments, and internal context).
   - `MockCommunicationDeliveryProvider` records `MOCK_DELIVERED` and never claims real SMS, WhatsApp, or email delivery. Env var: `COMMUNICATION_DELIVERY_PROVIDER=mock`.
+
+## 14. Phase 4.12 LangGraph Agent Orchestration Controls
+- **PII-Minimized Checkpoints (`backend/app/agents/orchestration/state.py`, `checkpointer.py`):**
+  - `OrchestrationState` stores only minimal authorized metadata and stage summaries (no secrets, credentials, raw citizen complaint text, or internal LLM prompts).
+- **Mandatory Human-in-the-Loop Gates (`backend/app/agents/orchestration/nodes.py`):**
+  - `recommendation_gate_node` and `communication_gate_node` pause via `langgraph.types.interrupt()` and re-verify actual database approval state on resume (never trusting blind boolean flags).
+- **RBAC, Department & Sensitive-Case Isolation (`backend/app/agents/orchestration/service.py`):**
+  - All `/api/v1/grievances/{id}/workflow*` and `/api/v1/workflows/{id}*` endpoints enforce `OFFICER`/`ADMIN` RBAC, department scope, `can_handle_sensitive` clearance, reauthorization on resume, and non-PII workflow audit events.

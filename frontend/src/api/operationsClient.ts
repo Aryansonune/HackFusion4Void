@@ -16,6 +16,9 @@ import type {
   SlaEscalationResponse,
   SubmitCommunicationReviewPayload,
   SubmitRecommendationReviewPayload,
+  WorkflowHistoryResponse,
+  WorkflowResumeAction,
+  WorkflowRun,
 } from '../types/operations.ts'
 
 async function parseErrorDetail(resp: Response): Promise<string> {
@@ -223,5 +226,69 @@ export async function sendApprovedCommunication(
   return opsRequest<OfficerCommunication>(
     `/api/v1/communications/${encodeURIComponent(communicationId)}/send`,
     { method: 'POST', token },
+  )
+}
+
+export async function fetchGrievanceWorkflows(
+  token: string,
+  grievanceId: string,
+): Promise<WorkflowRun[]> {
+  return opsRequest<WorkflowRun[]>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/workflows`,
+    { token },
+  )
+}
+
+export async function startGrievanceWorkflow(
+  token: string,
+  grievanceId: string,
+  language: 'en' | 'hi' | 'mr' = 'en',
+): Promise<WorkflowRun> {
+  return opsRequest<WorkflowRun>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/workflow`,
+    { method: 'POST', token, body: { language } },
+  )
+}
+
+export async function fetchWorkflowStatus(
+  token: string,
+  workflowRunId: string,
+): Promise<WorkflowRun> {
+  return opsRequest<WorkflowRun>(
+    `/api/v1/workflows/${encodeURIComponent(workflowRunId)}`,
+    { token },
+  )
+}
+
+export async function fetchWorkflowHistory(
+  token: string,
+  workflowRunId: string,
+): Promise<WorkflowHistoryResponse> {
+  return opsRequest<WorkflowHistoryResponse>(
+    `/api/v1/workflows/${encodeURIComponent(workflowRunId)}/history`,
+    { token },
+  )
+}
+
+export async function resumeWorkflowRun(
+  token: string,
+  workflowRunId: string,
+  action: WorkflowResumeAction,
+  notes?: string,
+): Promise<WorkflowRun> {
+  return opsRequest<WorkflowRun>(
+    `/api/v1/workflows/${encodeURIComponent(workflowRunId)}/resume`,
+    { method: 'POST', token, body: { action, notes: notes || null } },
+  )
+}
+
+export async function cancelWorkflowRun(
+  token: string,
+  workflowRunId: string,
+  reason?: string,
+): Promise<WorkflowRun> {
+  return opsRequest<WorkflowRun>(
+    `/api/v1/workflows/${encodeURIComponent(workflowRunId)}/cancel`,
+    { method: 'POST', token, body: { reason: reason || null } },
   )
 }

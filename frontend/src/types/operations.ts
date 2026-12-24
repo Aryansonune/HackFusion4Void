@@ -322,3 +322,60 @@ export interface CitizenGrievanceSummary {
   policy_category: string
   created_at: string
 }
+
+export type WorkflowStatus =
+  | 'RUNNING'
+  | 'WAITING_FOR_REVIEW'
+  | 'COMPLETED'
+  | 'COMPLETED_WITH_WARNINGS'
+  | 'FAILED'
+  | 'CANCELLED'
+
+export type WorkflowResumeAction = 'APPROVED' | 'REJECTED' | 'PROCEED_WITH_WARNINGS'
+
+export interface WorkflowRun {
+  workflow_run_id: string
+  grievance_id: string
+  initiated_by_user_id: string
+  department_id: string | null
+  is_sensitive: boolean
+  workflow_status: WorkflowStatus
+  current_stage: string
+  pending_human_approval: string | null
+  completed_stages: string[]
+  warnings: string[]
+  failed_stage: string | null
+  retry_count: number
+  error_code: string | null
+  safe_error_message: string | null
+  recommendation_id: string | null
+  communication_id: string | null
+  state_snapshot: Record<string, unknown>
+  created_at: string
+  updated_at: string
+  completed_at: string | null
+  cancelled_at: string | null
+  grievance_resolved_by_workflow: boolean
+}
+
+export interface WorkflowStageEvent {
+  event_id: string
+  workflow_run_id: string
+  stage_name: string
+  stage_status: string
+  actor_user_id: string | null
+  attempt_number: number
+  summary: string
+  error_code: string | null
+  metadata: Record<string, unknown>
+  correlation_id: string | null
+  started_at: string
+  ended_at: string | null
+}
+
+export interface WorkflowHistoryResponse {
+  workflow_run_id: string
+  grievance_id: string
+  workflow_status: WorkflowStatus
+  events: WorkflowStageEvent[]
+}

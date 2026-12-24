@@ -137,7 +137,7 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0014_phase411_communications"
+_EXPECTED_ALEMBIC_HEAD = "0015_phase412_workflows"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
@@ -159,6 +159,9 @@ _EXPECTED_PUBLIC_TABLES = frozenset(
         "resolution_recommendations",
         "sla_escalations",
         "users",
+        "workflow_checkpoints",
+        "workflow_runs",
+        "workflow_stage_events",
     }
 )
 
@@ -4230,3 +4233,157 @@ def test_pg_phase42_concurrent_intake_confirmation_atomic(
         assert r_ok is False
         assert d_ok.submitted_grievance_id == g_ok.grievance_id
         assert d_ok.status == IntakeDraftStatus.CONFIRMED_SUBMITTED.value
+
+
+def test_pg_phase412_workflow_lifecycle_and_gates(
+    pg_clean_db: dict[str, object],
+) -> None:
+    """Test 16: Verify Phase 4.12 LangGraph durable checkpointing & HITL gates on PostgreSQL."""
+    from app.agents.orchestration.service import (
+        cancel_workflow,
+        get_workflow_history,
+        resume_workflow,
+        start_grievance_workflow,
+    )
+    from app.ai import AIConfig, AIProviderName, LLMGateway, MockLLMProvider, MockStep
+    from app.ai.communication_contracts import CommunicationDraftModelOutput
+    from app.ai.recommendation_contracts import RecommendationModelOutput
+    from app.models import (
+        CitizenCommunication,
+        CommunicationDeliveryStatus,
+        CommunicationStatus,
+        RecommendationStatus,
+        ResolutionRecommendation,
+        WorkflowCheckpoint,
+        WorkflowStatus,
+    )
+    from app.schemas.workflow import (
+        CancelWorkflowRequest,
+        ResumeWorkflowRequest,
+        StartWorkflowRequest,
+    )
+
+    runtime_sf: sessionmaker[Session] = pg_clean_db["runtime_session_factory"]  # type: ignore[assignment]
+    pw_hash = hash_password("StrongPass!123")
+
+    def _gw(steps: list[MockStep]) -> LLMGateway:
+        cfg = AIConfig(
+            provider=AIProviderName.MOCK,
+            default_model="gemini-2.5-flash",
+            approved_models=("gemini-2.5-flash",),
+            max_retries=0,
+        )
+        return LLMGateway(config=cfg, provider=MockLLMProvider(scripted_steps=steps))
+
+    rec_step = MockStep(
+        payload=RecommendationModelOutput(
+            recommended_next_action="Inspect pipeline pressure in Ward 4.",
+            explanation="Verify valve status before updating citizen.",
+            cited_chunk_ids=[],
+            sop_references=[],
+            supporting_evidence=[],
+            facts=["Assigned to D001."],
+            claims=["Disrupted service."],
+            assumptions=[],
+            risks_and_limitations=["Advisory only."],
+            confidence=0.81,
+            uncertainty_note="No KB chunks in clean PG fixture.",
+            insufficient_evidence=True,
+        ),
+        resolved_model="gemini-2.5-flash",
+    )
+    comm_step = MockStep(
+        payload=CommunicationDraftModelOutput(
+            draft_message="Your grievance is under active inspection by the assigned department.",
+            verified_facts_used=["Status: ASSIGNED"],
+            tone_note="Neutral civic update.",
+        ),
+        resolved_model="gemini-2.5-flash",
+    )
+
+    with runtime_sf() as db:
+        citizen, officer, _admin = _seed_citizen_and_officer(db, password_hash=pw_hash)
+        grievance = _create_standard_grievance(db, citizen_id=citizen.user_id)
+        db.commit()
+
+        # Start workflow -> pauses at RECOMMENDATION_REVIEW
+        r1 = start_grievance_workflow(
+            db,
+            user=officer,
+            grievance_id=grievance.grievance_id,
+            payload=StartWorkflowRequest(language="en", idempotency_key=f"pg-wf-{uuid.uuid4().hex}"),
+            llm_gateway=_gw([rec_step]),
+        )
+        assert r1.workflow_status == WorkflowStatus.WAITING_FOR_REVIEW.value
+        assert r1.pending_human_approval == "RECOMMENDATION_REVIEW"
+        assert r1.recommendation_id is not None
+
+        # Durable PG checkpoint rows persisted
+        cp_rows = list(
+            db.scalars(
+                select(WorkflowCheckpoint).where(WorkflowCheckpoint.thread_id == r1.workflow_run_id)
+            ).all()
+        )
+        assert len(cp_rows) >= 1
+
+        # Approve recommendation in DB and resume -> pauses at COMMUNICATION_APPROVAL
+        rec = db.get(ResolutionRecommendation, r1.recommendation_id)
+        assert rec is not None
+        rec.status = RecommendationStatus.APPROVED.value
+        rec.reviewed_by_user_id = officer.user_id
+        rec.reviewed_at = utc_now()
+        db.commit()
+
+        r2 = resume_workflow(
+            db,
+            user=officer,
+            workflow_run_id=r1.workflow_run_id,
+            payload=ResumeWorkflowRequest(action="APPROVED"),
+            llm_gateway=_gw([comm_step]),
+        )
+        assert r2.workflow_status == WorkflowStatus.WAITING_FOR_REVIEW.value
+        assert r2.pending_human_approval == "COMMUNICATION_APPROVAL"
+        assert r2.communication_id is not None
+
+        # Approve communication in DB and resume -> completes without resolving grievance or sending
+        comm = db.get(CitizenCommunication, r2.communication_id)
+        assert comm is not None
+        assert comm.delivery_status == CommunicationDeliveryStatus.NOT_SENT.value
+        comm.status = CommunicationStatus.APPROVED.value
+        comm.final_content = comm.draft_content
+        comm.reviewed_by_user_id = officer.user_id
+        comm.approved_at = utc_now()
+        db.commit()
+
+        r3 = resume_workflow(
+            db,
+            user=officer,
+            workflow_run_id=r1.workflow_run_id,
+            payload=ResumeWorkflowRequest(action="APPROVED"),
+            llm_gateway=_gw([]),
+        )
+        assert r3.workflow_status in {
+            WorkflowStatus.COMPLETED.value,
+            WorkflowStatus.COMPLETED_WITH_WARNINGS.value,
+        }
+        assert r3.grievance_resolved_by_workflow is False
+
+        hist = get_workflow_history(db, user=officer, workflow_run_id=r1.workflow_run_id)
+        assert len(hist.events) >= 6
+
+        # Verify cancel on a new paused run
+        r4 = start_grievance_workflow(
+            db,
+            user=officer,
+            grievance_id=grievance.grievance_id,
+            payload=StartWorkflowRequest(language="en"),
+            llm_gateway=_gw([rec_step]),
+        )
+        assert r4.workflow_status == WorkflowStatus.WAITING_FOR_REVIEW.value
+        r4_cancelled = cancel_workflow(
+            db,
+            user=officer,
+            workflow_run_id=r4.workflow_run_id,
+            payload=CancelWorkflowRequest(reason="PG integration check"),
+        )
+        assert r4_cancelled.workflow_status == WorkflowStatus.CANCELLED.value

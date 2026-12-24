@@ -86,8 +86,11 @@ Section 4.1 introduces deterministic verification foundations prior to implement
 - **Verified M3/M4 Focused AI & Phase 4 Batch (Mocked/SQLite):** **`72 passed in 75.13s`**.
 - **Phase 4.11 Citizen Communication Intelligence (Mocked/SQLite):**
   - Offline backend tests cover multilingual (`en`, `hi`, `mr`) drafting & deterministic fallback, draft editing, approval/rejection/revision gates, `MockCommunicationDeliveryProvider` success/failure handling, citizen ownership isolation, and audit logging.
+- **Phase 4.12 LangGraph Agent Orchestration (Mocked/SQLite + Browser QA):**
+  - Backend focused + regression batch: **`48 passed in 100.67s`** (`test_phase412_workflows.py` `5/5` including 3-process restart checkpoint persistence, `test_phase411_communications.py`, `test_phase49_recommendations.py`, `test_audit_logs.py`, `test_ai_foundation.py`).
+  - Frontend Vitest: **`5 test files, 24 passed`** (`WorkflowOrchestrationPanel.test.tsx`: `2/2`), `oxlint` **`0 warnings and 0 errors`**, `tsc -b && vite build` passed (`530ms`).
+  - Browser QA (`http://127.0.0.1:5173/` against isolated synthetic SQLite demo backend): verified workflow start, `WAITING_FOR_REVIEW`, stage progression, cross-panel navigation, and responsive layout with `0` horizontal overflow and `0` console errors across `1440×900`, `820×1180`, and `390×844`.
 - **Explicitly NOT VERIFIED:**
   - Live Langfuse SDK / deployment (`langfuse` absent from `backend/.venv`).
   - Live `GEMINI_API_KEY` LLM/ASR/RAG calls (placeholder key in `.env`).
-  - `pgvector` semantic retrieval (`pg_available_extensions` empty on PG 18.7).
-  - Browser E2E tests (e.g., Playwright).
+  - Live PostgreSQL `0015_phase412_workflows` migration, `pg_dump` backup, and `test_postgres_integration.py` (blocked in non-interactive agent shell without `grs_migrator`/`grs_app_runtime` passwords).
