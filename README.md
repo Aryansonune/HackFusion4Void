@@ -24,16 +24,16 @@ Agentic AI-powered Intelligent Grievance Redressal System built with React + Typ
 
 ### Verification Boundaries & Known Limitations
 
-- **Latest Verified Offline Results (Phase 4.6 Stage 6):**
-  - Backend full offline suite: **`187 passed, 15 skipped, 0 failed`** (`235.79s`; `15` opt-in PG tests skipped).
-  - Frontend: Vitest **`12 passed (12)`** (`2` test files: `5` `OperationsWorkspace` + `7` `IntakeWorkspace`), `tsc -b && vite build` passed (`263ms`), `oxlint` **`0 warnings and 0 errors`**.
-  - Alembic head: **`0010_phase46_sla_escalations (head)`**; offline PostgreSQL DDL compiled cleanly for `0009 -> 0010`.
-  - `git diff --check`: exit `0`.
-- **Explicitly Unverified (Do Not Claim Complete):**
-  - Live PostgreSQL (`grievance_test`) migrations `0007`–`0010`, `grs_app_runtime` grants, and 15-test live PG integration suite.
-  - Live Langfuse deployment / SDK integration.
-  - Live `GEMINI_API_KEY` LLM/ASR/RAG calls.
-  - `pgvector` semantic retrieval (not installed locally).
+- **Latest Verified Offline & Live Database Results (M2 / M3 / M4):**
+  - **M2 Live PostgreSQL 18.7 (`127.0.0.1:55432/grievance_test` @ `0010_phase46_sla_escalations`):** **`15 passed in 20.25s`** with separate non-superuser `grs_migrator` & `grs_app_runtime` roles (`ACTIVE_ADVISORY_LOCKS=0`, all `13` operational tables empty post-test, catalog `20/30/800` preserved); safety guards **`31 passed in 0.49s`**.
+  - **Backend offline suite (Stage 6 baseline):** **`187 passed, 15 skipped, 0 failed`** (`235.79s`); **M3/M4 AI & Phase 4 focused batch:** **`72 passed in 75.13s`**.
+  - **Frontend:** Vitest **`12 passed (12)`** (`2` test files: `5` `OperationsWorkspace` + `7` `IntakeWorkspace`), `tsc -b && vite build` passed (`550ms`), `oxlint` **`0 warnings and 0 errors`**.
+  - **API health check:** `GET /health` → **`200 OK`**.
+  - **Alembic head:** **`0010_phase46_sla_escalations (head)`** (`17` public tables).
+- **Explicitly Unverified / Blocked:**
+  - Live `GEMINI_API_KEY` LLM/ASR/RAG calls (root `.env` contains placeholder only).
+  - `pgvector` semantic retrieval (`pg_available_extensions` returned `[]` on PG 18.7; absent from `backend/.venv`).
+  - Live Langfuse deployment / SDK integration (`langfuse` absent from `backend/.venv`).
   - Browser E2E tests (e.g., Playwright) and production deployment readiness.
 - **Scope Note:** No production readiness is claimed. All notifications and escalation webhooks are simulated only.
 

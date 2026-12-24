@@ -189,5 +189,8 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - Disabled by default (`LANGFUSE_ENABLED=false`, lazy optional SDK); closed `ALLOWED_TRACE_METADATA_KEYS` allowlist drops PII/raw prompts; complete suppression when `policy_sensitive` or `policy_identity_hiding` is `True`; trace URLs require explicit config and `authorized=True`.
 - **Frontend Role Isolation (`frontend/src/App.tsx`, `OperationsWorkspace.tsx`):**
   - `CITIZEN` sees only `IntakeWorkspace`; `OFFICER` has read-only dispute visibility (no adjudication controls); `ADMIN` requires explicit confirmation for `REOPEN`/`CLOSE`/`REJECT`; unknown roles fail closed.
-- **Unverified Integrations:**
-  - Live PostgreSQL (`0007`–`0010`), live Langfuse deployment, live `GEMINI_API_KEY` calls, `pgvector`, and browser E2E tests remain **unverified**.
+- **Verified Live PostgreSQL M2 Status (PG 18.7, `grievance_test` @ `0010_phase46_sla_escalations`):**
+  - Ownership of all `6` Phase 4.3–4.6 tables (`grievance_triage_recommendations`, `knowledge_documents`, `knowledge_chunks`, `duplicate_groups`, `duplicate_group_members`, `sla_escalations`) assigned to `grs_migrator`; least-privilege runtime grants applied to `grs_app_runtime` (no `DELETE`, `TRUNCATE`, or `CREATE`).
+  - Live PostgreSQL integration suite: **`15 passed in 20.25s`** (`ACTIVE_ADVISORY_LOCKS=0`, catalog `20/30/800` preserved).
+- **Still Unverified Integrations:**
+  - Live Langfuse deployment, live `GEMINI_API_KEY` calls (placeholder key in `.env`), `pgvector` (`pg_available_extensions` empty on PG 18.7), and browser E2E tests remain **unverified**.

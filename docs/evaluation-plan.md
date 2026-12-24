@@ -82,9 +82,10 @@ Section 4.1 introduces deterministic verification foundations prior to implement
 
 - **Verified Offline Backend Suite (Stage 6):** **`187 passed, 15 skipped, 0 failed`** (`235.79s`; `15` opt-in PG tests skipped), including `6` Stage 1 SLA tests, `3` Stage 2 SLA alert/mock escalation tests, `1` Stage 3 dispute/escalation lifecycle test (+ `12` Phase 3 lifecycle regressions), and `5` Stage 4 Langfuse observability tests.
 - **Verified Frontend Suite:** Vitest **`12 passed (12)`** (`2` files: `5` `OperationsWorkspace` + `7` `IntakeWorkspace`), `tsc -b && vite build` passed (`263ms`), `oxlint` **`0 warnings and 0 errors`**.
+- **Verified Live PostgreSQL M2 Suite (`127.0.0.1:55432/grievance_test` @ `0010_phase46_sla_escalations`):** **`15 passed in 20.25s`** (`grs_migrator` + `grs_app_runtime` non-superuser separation, `ACTIVE_ADVISORY_LOCKS=0`, all `13` operational tables empty post-test, catalog `20/30/800` preserved). Safety guards: **`31 passed in 0.49s`**.
+- **Verified M3/M4 Focused AI & Phase 4 Batch (Mocked/SQLite):** **`72 passed in 75.13s`**.
 - **Explicitly NOT VERIFIED:**
-  - Live PostgreSQL migrations `0007`–`0010`, `grs_app_runtime` grants, and 15-test live PG suite.
-  - Live Langfuse SDK / deployment.
-  - Live `GEMINI_API_KEY` LLM/ASR/RAG calls.
-  - `pgvector` semantic retrieval.
+  - Live Langfuse SDK / deployment (`langfuse` absent from `backend/.venv`).
+  - Live `GEMINI_API_KEY` LLM/ASR/RAG calls (placeholder key in `.env`).
+  - `pgvector` semantic retrieval (`pg_available_extensions` empty on PG 18.7).
   - Browser E2E tests (e.g., Playwright).
