@@ -10,6 +10,13 @@ from app.models.audit_log import (
     AuditRetentionClass,
 )
 from app.models.category_master import GrievanceCategoryMaster
+from app.models.communication import (
+    CitizenCommunication,
+    CommunicationDeliveryStatus,
+    CommunicationLanguage,
+    CommunicationStatus,
+    CommunicationType,
+)
 from app.models.department import DepartmentDirectory
 from app.models.duplicate import (
     DuplicateGroup,
@@ -73,6 +80,11 @@ __all__ = [
     "AuditOutcome",
     "AuditResourceType",
     "AuditRetentionClass",
+    "CitizenCommunication",
+    "CommunicationDeliveryStatus",
+    "CommunicationLanguage",
+    "CommunicationStatus",
+    "CommunicationType",
     "DepartmentDirectory",
     "DuplicateGroup",
     "DuplicateGroupMember",

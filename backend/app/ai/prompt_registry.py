@@ -10,6 +10,7 @@ from app.ai.contracts import (
 )
 from app.ai.errors import PromptNotFoundError, PromptRenderError
 from app.ai.prompts import (
+    COMMUNICATION_PROMPTS,
     FOUNDATION_PROMPTS,
     INTAKE_PROMPTS,
     RAG_PROMPTS,
@@ -47,6 +48,7 @@ class PromptRegistry:
         self._latest_version: dict[str, str] = {}
         if load_defaults:
             for prompt in (
+                *COMMUNICATION_PROMPTS,
                 *FOUNDATION_PROMPTS,
                 *INTAKE_PROMPTS,
                 *RAG_PROMPTS,

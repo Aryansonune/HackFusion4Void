@@ -106,3 +106,219 @@ export interface AdminAdjudicatePayload {
   internal_note?: string | null
   rejection_reason?: string | null
 }
+
+/** Phase 4.9 Grounded Resolution Recommendation contracts. */
+export type RecommendationStatus =
+  | 'DRAFT'
+  | 'PENDING_REVIEW'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'NEEDS_REVISION'
+
+export type RecommendationDecision = 'APPROVED' | 'REJECTED' | 'NEEDS_REVISION'
+
+export type RetrievalMode = 'KEYWORD_ONLY_PGVECTOR_UNAVAILABLE' | 'HYBRID_PGVECTOR'
+
+export type RetrievalSource =
+  | 'KEYWORD_FTS'
+  | 'KEYWORD_LEXICAL'
+  | 'VECTOR_PGVECTOR'
+  | 'HYBRID_RRF'
+
+export interface RetrievedChunkEvidence {
+  chunk_id: string
+  document_id: string
+  source_key: string
+  title: string
+  version: number
+  status: string
+  department_id: string | null
+  category_id: string | null
+  source_origin: string
+  is_synthetic: boolean
+  access_scope: string
+  excerpt: string
+  score: number
+  retrieval_source: RetrievalSource
+}
+
+export interface EvidenceGapSummary {
+  missing_information: string[]
+  missing_documents: string[]
+  unverified_claims: string[]
+  contradictory_notes: string[]
+  officer_questions: string[]
+}
+
+export interface AlternativeActionOption {
+  action: string
+  when_appropriate: string
+  trade_off: string
+}
+
+export interface ResolutionRecommendation {
+  recommendation_id: string
+  grievance_id: string
+  requested_by_user_id: string
+  status: RecommendationStatus
+  advisory_only: boolean
+  retrieval_mode: RetrievalMode
+  insufficient_evidence: boolean
+  conflicting_evidence: boolean
+  invalid_citations_rejected: number
+  confidence: number
+  recommended_next_action: string
+  explanation: string
+  uncertainty_note: string
+  ai_provider: string | null
+  ai_model_name: string | null
+  prompt_id: string | null
+  prompt_version: string | null
+  sop_references: string[]
+  retrieved_evidence: RetrievedChunkEvidence[]
+  cited_chunk_ids: string[]
+  supporting_evidence: string[]
+  evidence_gaps: EvidenceGapSummary
+  facts: string[]
+  claims: string[]
+  assumptions: string[]
+  risks_and_limitations: string[]
+  alternative_actions: AlternativeActionOption[]
+  reviewed_by_user_id: string | null
+  review_comment: string | null
+  reviewed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ResolutionRecommendationListResponse {
+  items: ResolutionRecommendation[]
+  total: number
+}
+
+export interface GenerateRecommendationPayload {
+  top_k?: number
+  min_relevance_score?: number
+  include_superseded?: boolean
+  submit_for_review?: boolean
+}
+
+export interface SubmitRecommendationReviewPayload {
+  note?: string | null
+}
+
+export interface ReviewRecommendationPayload {
+  decision: RecommendationDecision
+  review_comment?: string | null
+}
+
+/** Phase 4.11 Citizen Communication Intelligence contracts. */
+export type CommunicationType =
+  | 'STATUS_UPDATE'
+  | 'CLARIFICATION_REQUEST'
+  | 'RESOLUTION_NOTICE'
+  | 'ESCALATION_NOTICE'
+
+export type CommunicationLanguage = 'en' | 'hi' | 'mr'
+
+export type CommunicationStatus =
+  | 'DRAFT'
+  | 'PENDING_REVIEW'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'NEEDS_REVISION'
+  | 'QUEUED'
+  | 'SENT'
+  | 'FAILED'
+
+export type CommunicationDeliveryStatus =
+  | 'NOT_SENT'
+  | 'QUEUED'
+  | 'MOCK_DELIVERED'
+  | 'DELIVERED'
+  | 'FAILED'
+
+export type CommunicationDecision = 'APPROVED' | 'REJECTED' | 'NEEDS_REVISION'
+
+export interface OfficerCommunication {
+  communication_id: string
+  grievance_id: string
+  communication_type: CommunicationType
+  language: CommunicationLanguage
+  draft_content: string
+  final_content: string | null
+  verified_facts: string[]
+  source_context: Record<string, unknown>
+  ai_provider: string | null
+  ai_model_name: string | null
+  prompt_id: string | null
+  prompt_version: string | null
+  fallback_used: boolean
+  status: CommunicationStatus
+  delivery_status: CommunicationDeliveryStatus
+  delivery_provider: string | null
+  delivery_reference_id: string | null
+  delivery_error_sanitized: string | null
+  created_by_user_id: string
+  reviewed_by_user_id: string | null
+  review_comment: string | null
+  approved_at: string | null
+  queued_at: string | null
+  delivered_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OfficerCommunicationListResponse {
+  items: OfficerCommunication[]
+  total: number
+}
+
+export interface GenerateCommunicationPayload {
+  communication_type?: CommunicationType
+  language?: CommunicationLanguage
+  submit_for_review?: boolean
+}
+
+export interface EditCommunicationDraftPayload {
+  draft_content: string
+  language?: CommunicationLanguage | null
+}
+
+export interface SubmitCommunicationReviewPayload {
+  note?: string | null
+}
+
+export interface ReviewCommunicationPayload {
+  decision: CommunicationDecision
+  review_comment?: string | null
+}
+
+export interface CitizenCommunicationPublic {
+  communication_id: string
+  grievance_id: string
+  communication_type: CommunicationType
+  language: CommunicationLanguage
+  message_content: string
+  status: CommunicationStatus
+  delivery_status: CommunicationDeliveryStatus
+  approved_at: string
+  delivered_at: string | null
+  created_at: string
+}
+
+export interface CitizenCommunicationListResponse {
+  grievance_id: string
+  grievance_status: string
+  items: CitizenCommunicationPublic[]
+  total: number
+}
+
+export interface CitizenGrievanceSummary {
+  grievance_id: string
+  title: string
+  status: string
+  policy_department_name: string
+  policy_category: string
+  created_at: string
+}

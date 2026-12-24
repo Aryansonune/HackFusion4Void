@@ -6,6 +6,10 @@ import type {
   IntakeDraftPatchPayload,
   SupportedLanguagesResponse,
 } from '../types/intake.ts'
+import type {
+  CitizenCommunicationListResponse,
+  CitizenGrievanceSummary,
+} from '../types/operations.ts'
 
 export class ApiClientError extends Error {
   readonly status: number
@@ -192,5 +196,25 @@ export async function confirmIntakeDraft(
       },
       body: { confirm_submission: true },
     },
+  )
+}
+
+export async function fetchMyGrievances(
+  token: string,
+): Promise<CitizenGrievanceSummary[]> {
+  const res = await jsonRequest<{ items: CitizenGrievanceSummary[] }>(
+    '/api/v1/grievances?limit=50',
+    { token },
+  )
+  return res.items
+}
+
+export async function fetchCitizenGrievanceCommunications(
+  token: string,
+  grievanceId: string,
+): Promise<CitizenCommunicationListResponse> {
+  return jsonRequest<CitizenCommunicationListResponse>(
+    `/api/v1/citizen/grievances/${encodeURIComponent(grievanceId)}/communications`,
+    { token },
   )
 }

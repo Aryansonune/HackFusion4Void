@@ -84,6 +84,8 @@ Section 4.1 introduces deterministic verification foundations prior to implement
 - **Verified Frontend Suite:** Vitest **`12 passed (12)`** (`2` files: `5` `OperationsWorkspace` + `7` `IntakeWorkspace`), `tsc -b && vite build` passed (`263ms`), `oxlint` **`0 warnings and 0 errors`**.
 - **Verified Live PostgreSQL M2 Suite (`127.0.0.1:55432/grievance_test` @ `0010_phase46_sla_escalations`):** **`15 passed in 20.25s`** (`grs_migrator` + `grs_app_runtime` non-superuser separation, `ACTIVE_ADVISORY_LOCKS=0`, all `13` operational tables empty post-test, catalog `20/30/800` preserved). Safety guards: **`31 passed in 0.49s`**.
 - **Verified M3/M4 Focused AI & Phase 4 Batch (Mocked/SQLite):** **`72 passed in 75.13s`**.
+- **Phase 4.11 Citizen Communication Intelligence (Mocked/SQLite):**
+  - Offline backend tests cover multilingual (`en`, `hi`, `mr`) drafting & deterministic fallback, draft editing, approval/rejection/revision gates, `MockCommunicationDeliveryProvider` success/failure handling, citizen ownership isolation, and audit logging.
 - **Explicitly NOT VERIFIED:**
   - Live Langfuse SDK / deployment (`langfuse` absent from `backend/.venv`).
   - Live `GEMINI_API_KEY` LLM/ASR/RAG calls (placeholder key in `.env`).

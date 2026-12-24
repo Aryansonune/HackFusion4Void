@@ -1,10 +1,21 @@
 import { ApiClientError } from './intakeClient.ts'
 import type {
   AdminAdjudicatePayload,
+  EditCommunicationDraftPayload,
+  GenerateCommunicationPayload,
+  GenerateRecommendationPayload,
+  OfficerCommunication,
+  OfficerCommunicationListResponse,
   OperationalGrievanceDetail,
   OperationalGrievanceListResponse,
+  ResolutionRecommendation,
+  ResolutionRecommendationListResponse,
+  ReviewCommunicationPayload,
+  ReviewRecommendationPayload,
   SlaAlertListResponse,
   SlaEscalationResponse,
+  SubmitCommunicationReviewPayload,
+  SubmitRecommendationReviewPayload,
 } from '../types/operations.ts'
 
 async function parseErrorDetail(resp: Response): Promise<string> {
@@ -95,5 +106,122 @@ export async function adjudicateDisputedGrievance(
   return opsRequest<OperationalGrievanceDetail>(
     `/api/v1/admin/grievances/${encodeURIComponent(grievanceId)}/adjudicate`,
     { method: 'POST', token, body: payload },
+  )
+}
+
+export async function fetchGrievanceRecommendations(
+  token: string,
+  grievanceId: string,
+): Promise<ResolutionRecommendationListResponse> {
+  return opsRequest<ResolutionRecommendationListResponse>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/recommendations`,
+    { token },
+  )
+}
+
+export async function fetchRecommendationDetail(
+  token: string,
+  recommendationId: string,
+): Promise<ResolutionRecommendation> {
+  return opsRequest<ResolutionRecommendation>(
+    `/api/v1/recommendations/${encodeURIComponent(recommendationId)}`,
+    { token },
+  )
+}
+
+export async function generateGrievanceRecommendation(
+  token: string,
+  grievanceId: string,
+  payload: GenerateRecommendationPayload = {},
+): Promise<ResolutionRecommendation> {
+  return opsRequest<ResolutionRecommendation>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/recommendations`,
+    { method: 'POST', token, body: payload },
+  )
+}
+
+export async function submitRecommendationForReview(
+  token: string,
+  recommendationId: string,
+  payload: SubmitRecommendationReviewPayload = {},
+): Promise<ResolutionRecommendation> {
+  return opsRequest<ResolutionRecommendation>(
+    `/api/v1/recommendations/${encodeURIComponent(recommendationId)}/submit`,
+    { method: 'POST', token, body: payload },
+  )
+}
+
+export async function reviewGrievanceRecommendation(
+  token: string,
+  recommendationId: string,
+  payload: ReviewRecommendationPayload,
+): Promise<ResolutionRecommendation> {
+  return opsRequest<ResolutionRecommendation>(
+    `/api/v1/recommendations/${encodeURIComponent(recommendationId)}/review`,
+    { method: 'POST', token, body: payload },
+  )
+}
+
+export async function fetchGrievanceCommunications(
+  token: string,
+  grievanceId: string,
+): Promise<OfficerCommunicationListResponse> {
+  return opsRequest<OfficerCommunicationListResponse>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/communications`,
+    { token },
+  )
+}
+
+export async function generateGrievanceCommunication(
+  token: string,
+  grievanceId: string,
+  payload: GenerateCommunicationPayload = {},
+): Promise<OfficerCommunication> {
+  return opsRequest<OfficerCommunication>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/communications`,
+    { method: 'POST', token, body: payload },
+  )
+}
+
+export async function editCommunicationDraft(
+  token: string,
+  communicationId: string,
+  payload: EditCommunicationDraftPayload,
+): Promise<OfficerCommunication> {
+  return opsRequest<OfficerCommunication>(
+    `/api/v1/communications/${encodeURIComponent(communicationId)}`,
+    { method: 'PATCH', token, body: payload },
+  )
+}
+
+export async function submitCommunicationForReview(
+  token: string,
+  communicationId: string,
+  payload: SubmitCommunicationReviewPayload = {},
+): Promise<OfficerCommunication> {
+  return opsRequest<OfficerCommunication>(
+    `/api/v1/communications/${encodeURIComponent(communicationId)}/submit`,
+    { method: 'POST', token, body: payload },
+  )
+}
+
+export async function reviewCommunication(
+  token: string,
+  communicationId: string,
+  payload: ReviewCommunicationPayload,
+): Promise<OfficerCommunication> {
+  return opsRequest<OfficerCommunication>(
+    `/api/v1/communications/${encodeURIComponent(communicationId)}/review`,
+    { method: 'POST', token, body: payload },
+  )
+}
+
+export async function sendApprovedCommunication(
+  token: string,
+  communicationId: string,
+): Promise<OfficerCommunication> {
+  return opsRequest<OfficerCommunication>(
+    `/api/v1/communications/${encodeURIComponent(communicationId)}/send`,
+    { method: 'POST', token },
   )
 }

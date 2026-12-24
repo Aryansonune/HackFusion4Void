@@ -35,7 +35,10 @@ Agentic AI-powered Intelligent Grievance Redressal System built with React + Typ
   - `pgvector` semantic retrieval (`pg_available_extensions` returned `[]` on PG 18.7; absent from `backend/.venv`).
   - Live Langfuse deployment / SDK integration (`langfuse` absent from `backend/.venv`).
   - Browser E2E tests (e.g., Playwright) and production deployment readiness.
-- **Scope Note:** No production readiness is claimed. All notifications and escalation webhooks are simulated only.
+- **Phase 4.9–4.11 — Grounded Resolution Recommendations, Officer Review UI & Citizen Communication Intelligence:**
+  - Migration `0013_phase49_recommendations` adds `resolution_recommendations`; migration `0014_phase411_communications` adds `citizen_communications` (`DRAFT → PENDING_REVIEW → APPROVED / REJECTED / NEEDS_REVISION → QUEUED → SENT / FAILED`).
+  - Multilingual citizen updates in English (`en`), Hindi (`hi`), and Marathi (`mr`) grounded in verified case facts only, with deterministic fallback templates, `MockCommunicationDeliveryProvider` (`MOCK_DELIVERED`), and strict citizen-ownership filtering (`GET /api/v1/citizen/grievances/{grievance_id}/communications`).
+- **Scope Note:** No production readiness is claimed. All notifications, SMS/WhatsApp/email dispatches, and escalation webhooks are simulated only (`MockCommunicationDeliveryProvider` / `COMMUNICATION_DELIVERY_PROVIDER=mock`).
 
 ## Prerequisites (Verified)
 

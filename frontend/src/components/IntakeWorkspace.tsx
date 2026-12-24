@@ -9,6 +9,7 @@ import {
   patchIntakeDraft,
   uploadVoiceIntake,
 } from '../api/intakeClient.ts'
+import { CitizenCommunicationsSection } from './CitizenCommunicationsSection.tsx'
 import type {
   CategoryOption,
   ConfirmedLanguageCode,
@@ -770,6 +771,11 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
           )}
         </section>
       </div>
+
+      <CitizenCommunicationsSection
+        token={token}
+        highlightedGrievanceId={receipt?.grievance.grievance_id ?? null}
+      />
     </div>
   )
 }

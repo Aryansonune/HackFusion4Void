@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     ai_embedding_max_retries: int = Field(default=2, ge=0, le=5)
     rag_hybrid_candidate_limit: int = Field(default=20, ge=1, le=100)
 
+    # Phase 4.11 Citizen Communication Intelligence Delivery Provider
+    communication_delivery_provider: str = Field(default="mock")
+
     # Phase 4.6 Optional Langfuse Observability (disabled by default; SDK optional)
     langfuse_enabled: bool = Field(default=False)
     langfuse_public_key: str | None = Field(default=None, repr=False)

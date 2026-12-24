@@ -7,6 +7,11 @@ import {
   fetchOperationalGrievanceDetail,
   fetchSlaAlerts,
 } from '../api/operationsClient.ts'
+import { CommunicationPanel } from './CommunicationPanel.tsx'
+import {
+  ResolutionRecommendationPanel,
+  type CaseContextSummary,
+} from './ResolutionRecommendationPanel.tsx'
 import type {
   AdminAdjudicateAction,
   OperationalGrievanceDetail,
@@ -86,6 +91,11 @@ export function OperationsWorkspace({
   const [selectedDetail, setSelectedDetail] = useState<OperationalGrievanceDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
+
+  // Phase 4.10 Resolution Recommendation Review Panel target
+  const [reviewCase, setReviewCase] = useState<CaseContextSummary | null>(null)
+  // Phase 4.11 Citizen Communication Workspace target
+  const [commCase, setCommCase] = useState<CaseContextSummary | null>(null)
 
   // Admin-only adjudication confirmation state
   const [pendingAdjudication, setPendingAdjudication] = useState<{
@@ -362,6 +372,36 @@ export function OperationsWorkspace({
                           >
                             History
                           </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setReviewCase({
+                                grievance_id: item.grievance_id,
+                                title: item.title,
+                                department_id: item.department_id,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Review AI
+                          </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setCommCase({
+                                grievance_id: item.grievance_id,
+                                title: item.title,
+                                department_id: item.department_id,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Communicate
+                          </button>
                           {item.has_active_escalation ? (
                             <span className="badge">Escalated</span>
                           ) : (
@@ -484,6 +524,38 @@ export function OperationsWorkspace({
                           >
                             History
                           </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setReviewCase({
+                                grievance_id: item.grievance_id,
+                                title: `${item.policy_category} — ${item.policy_subcategory}`,
+                                department_id: item.department_id,
+                                department_name: item.policy_department_name,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Review AI
+                          </button>
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              setCommCase({
+                                grievance_id: item.grievance_id,
+                                title: `${item.policy_category} — ${item.policy_subcategory}`,
+                                department_id: item.department_id,
+                                department_name: item.policy_department_name,
+                                status: item.status,
+                                priority: item.priority,
+                              })
+                            }
+                          >
+                            Communicate
+                          </button>
                           {role === 'ADMIN' && (
                             <>
                               <button
@@ -580,6 +652,26 @@ export function OperationsWorkspace({
             </div>
           )}
         </section>
+      )}
+
+      {reviewCase && (
+        <ResolutionRecommendationPanel
+          key={`rec-${reviewCase.grievance_id}`}
+          token={token}
+          role={role}
+          caseSummary={reviewCase}
+          onClose={() => setReviewCase(null)}
+        />
+      )}
+
+      {commCase && (
+        <CommunicationPanel
+          key={`comm-${commCase.grievance_id}`}
+          token={token}
+          role={role}
+          caseSummary={commCase}
+          onClose={() => setCommCase(null)}
+        />
       )}
 
       {(detailLoading || detailError || selectedDetail) && (

@@ -137,11 +137,12 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0013_phase49_recommendations"
+_EXPECTED_ALEMBIC_HEAD = "0014_phase411_communications"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
         "audit_logs",
+        "citizen_communications",
         "department_directory",
         "duplicate_group_members",
         "duplicate_groups",
@@ -197,6 +198,7 @@ def _truncate_operational_tables(migrator_engine: Engine) -> None:
         conn.execute(
             text(
                 "TRUNCATE TABLE "
+                "public.citizen_communications, "
                 "public.resolution_recommendations, "
                 "public.sla_escalations, "
                 "public.duplicate_group_members, "

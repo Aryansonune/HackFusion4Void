@@ -194,3 +194,10 @@ Regex or pattern matching alone **does not guarantee complete PII protection** (
   - Live PostgreSQL integration suite: **`15 passed in 20.25s`** (`ACTIVE_ADVISORY_LOCKS=0`, catalog `20/30/800` preserved).
 - **Still Unverified Integrations:**
   - Live Langfuse deployment, live `GEMINI_API_KEY` calls (placeholder key in `.env`), `pgvector` (`pg_available_extensions` empty on PG 18.7), and browser E2E tests remain **unverified**.
+
+## 13. Phase 4.11 Citizen Communication Intelligence Controls
+- **Verified Context Isolation (`backend/app/services/communication_service.py`):**
+  - Draft generation reads only citizen-visible status summaries, department/category metadata, active assignment timestamps, and `APPROVED` recommendations (`internal_note`, unapproved recommendations, and other citizens' PII are excluded).
+- **Human Approval & Delivery Honesty (`backend/app/services/communication_delivery.py`):**
+  - Citizens can access only `APPROVED`, `QUEUED`, or `SENT` records for their own grievances via `GET /api/v1/citizen/grievances/{grievance_id}/communications` (`CitizenCommunicationPublicResponse` strips drafts, review comments, and internal context).
+  - `MockCommunicationDeliveryProvider` records `MOCK_DELIVERED` and never claims real SMS, WhatsApp, or email delivery. Env var: `COMMUNICATION_DELIVERY_PROVIDER=mock`.
