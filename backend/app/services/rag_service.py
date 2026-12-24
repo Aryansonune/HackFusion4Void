@@ -17,6 +17,12 @@ from app.ai import (
     record_gateway_failure_audit,
     redact_grievance_text,
 )
+from app.ai.embedding_service import (
+    EmbeddingError,
+    EmbeddingQuotaError,
+    EmbeddingService,
+    get_embedding_service,
+)
 from app.ai.rag_audit import (
     AI_KB_DOCUMENT_INGESTED_ACTION,
     AI_RAG_ACCESS_DENIED_ACTION,
@@ -76,6 +82,7 @@ def ingest_knowledge_document(
     *,
     acting_admin: User,
     payload: KnowledgeDocumentIngestRequest,
+    embedding_service: EmbeddingService | None = None,
 ) -> tuple[KnowledgeDocument, bool, int]:
     """Validate, normalize, checksum, chunk, and idempotently ingest a versioned KB document."""
     ensure_rag_audit_schemas_registered()
@@ -161,6 +168,34 @@ def ingest_knowledge_document(
             source_key=source_key,
             version=payload.version,
         )
+
+        # Attempt embedding generation prior to INSERT to avoid UPDATE permissions for runtime.
+        vectors: list[list[float]] | None = None
+        emb_provider_name: str | None = None
+        emb_model_name: str | None = None
+        emb_status = KnowledgeEmbeddingStatus.PENDING_PGVECTOR.value
+
+        try:
+            emb_svc = embedding_service or get_embedding_service(settings)
+            vectors = emb_svc.embed_texts(
+                [c.chunk_text for c in prepared_chunks],
+                task_type="RETRIEVAL_DOCUMENT",
+                title=payload.title,
+            )
+            if len(vectors) != len(prepared_chunks):
+                raise EmbeddingError(
+                    f"Expected {len(prepared_chunks)} embeddings, got {len(vectors)}."
+                )
+            emb_provider_name = getattr(emb_svc, "provider_name", settings.ai_embedding_provider)
+            emb_model_name = getattr(emb_svc, "model_name", settings.ai_embedding_model)
+            emb_status = KnowledgeEmbeddingStatus.INDEXED.value
+        except (EmbeddingError, Exception):
+            # Fail safely to PENDING_PGVECTOR so ingestion is not blocked on network/quota/config issues
+            emb_provider_name = None
+            emb_model_name = None
+            emb_status = KnowledgeEmbeddingStatus.PENDING_PGVECTOR.value
+            vectors = None
+
         doc = KnowledgeDocument(
             source_key=source_key,
             version=payload.version,
@@ -172,6 +207,7 @@ def ingest_knowledge_document(
             access_scope=payload.access_scope.value,
             status=KnowledgeDocumentStatus.ACTIVE.value,
             effective_date=payload.effective_date,
+            expiry_date=payload.expiry_date,
             content_sha256=content_sha,
             content_text=normalized,
             chunk_count=len(prepared_chunks),
@@ -182,7 +218,8 @@ def ingest_knowledge_document(
         db.add(doc)
         db.flush()
 
-        for pc in prepared_chunks:
+        for idx, pc in enumerate(prepared_chunks):
+            chunk_vec = vectors[idx] if vectors and idx < len(vectors) else None
             db.add(
                 KnowledgeChunk(
                     chunk_id=pc.chunk_id,
@@ -193,9 +230,10 @@ def ingest_knowledge_document(
                     department_id=doc.department_id,
                     category_id=doc.category_id,
                     token_count=pc.token_count,
-                    embedding_provider=None,
-                    embedding_model=None,
-                    embedding_status=KnowledgeEmbeddingStatus.PENDING_PGVECTOR.value,
+                    embedding_provider=emb_provider_name,
+                    embedding_model=emb_model_name,
+                    embedding_status=emb_status,
+                    embedding=chunk_vec,
                     created_at=now,
                 )
             )
@@ -365,11 +403,20 @@ def execute_rag_query(
         for h in hits
     )
     redacted_q = redact_grievance_text(payload.query, policy_sensitive=False, policy_identity_hiding=False)
+    redacted_evidence = redact_grievance_text(
+        evidence_text,
+        policy_sensitive=False,
+        policy_identity_hiding=False,
+        explicit_mode=redacted_q.summary.mode,
+    )
+    total_redactions = (
+        redacted_q.summary.redactions_applied + redacted_evidence.summary.redactions_applied
+    )
     rendered = default_prompt_registry.render(
         "rag.grounded_policy_answer",
         version="v1",
         variables={
-            "evidence_chunks": evidence_text,
+            "evidence_chunks": redacted_evidence.redacted_text,
             "redacted_query": redacted_q.redacted_text or "[REDACTED]",
         },
     )
@@ -401,7 +448,7 @@ def execute_rag_query(
             provider=llm_gateway.provider.provider_name,
             error=exc,
             latency_ms=0,
-            redactions_applied=redacted_q.summary.redactions_applied,
+            redactions_applied=total_redactions,
             resource_type=AuditResourceType.POLICY,
             resource_id=None,
             raise_on_audit_failure=False,
@@ -438,7 +485,7 @@ def execute_rag_query(
         add_gateway_success_audit(
             db,
             response=ai_resp,
-            redactions_applied=redacted_q.summary.redactions_applied,
+            redactions_applied=total_redactions,
             resource_type=AuditResourceType.POLICY,
             resource_id=None,
         )

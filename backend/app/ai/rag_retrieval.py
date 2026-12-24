@@ -1,6 +1,7 @@
 """Honest pgvector availability check, keyword retrieval, RRF fusion, and conflict checks."""
 
 from collections.abc import Sequence
+from datetime import date
 import importlib.util
 import re
 from typing import Literal
@@ -8,8 +9,14 @@ from typing import Literal
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
+from app.ai.embedding_service import (
+    EmbeddingError,
+    EmbeddingService,
+    get_embedding_service,
+)
 from app.ai.rag_contracts import RetrievalMode, RetrievedChunkEvidence
 from app.ai.rag_ingestion import DEFAULT_CHUNK_SIZE_CHARS
+from app.db.types import utc_now
 from app.models.knowledge import (
     KnowledgeAccessScope,
     KnowledgeChunk,
@@ -36,7 +43,7 @@ def is_pgvector_python_installed() -> bool:
 def detect_pgvector_status(db: Session) -> tuple[bool, bool, bool, RetrievalMode]:
     """Return (python_pkg_installed, server_ext_available, db_ext_enabled, retrieval_mode).
 
-    Never fakes semantic/vector availability when pgvector is absent.
+    Never fakes semantic/vector availability when pgvector is absent or has no embeddings.
     """
     py_installed = is_pgvector_python_installed()
     dialect = db.get_bind().dialect.name
@@ -59,8 +66,19 @@ def detect_pgvector_status(db: Session) -> tuple[bool, bool, bool, RetrievalMode
         ext_available = False
         ext_enabled = False
 
-    # Dense vector storage, embedding generation, and similarity queries are not yet
-    # implemented; never report HYBRID_PGVECTOR merely because the extension is present.
+    if not (py_installed and ext_available and ext_enabled):
+        return py_installed, ext_available, ext_enabled, "KEYWORD_ONLY_PGVECTOR_UNAVAILABLE"
+
+    # Check whether the vector column exists and has indexed vectors
+    try:
+        has_vectors = db.execute(
+            text("SELECT 1 FROM knowledge_chunks WHERE embedding IS NOT NULL LIMIT 1")
+        ).first() is not None
+        if has_vectors:
+            return py_installed, ext_available, ext_enabled, "HYBRID_PGVECTOR"
+    except Exception:
+        pass
+
     return py_installed, ext_available, ext_enabled, "KEYWORD_ONLY_PGVECTOR_UNAVAILABLE"
 
 
@@ -146,13 +164,15 @@ def retrieve_knowledge_chunks(
     include_superseded: bool = False,
     top_k: int = 5,
     min_relevance_score: float = 0.15,
+    as_of_date: date | None = None,
+    embedding_service: EmbeddingService | None = None,
 ) -> tuple[list[RetrievedChunkEvidence], RetrievalMode, bool, bool]:
-    """Retrieve RBAC-scoped policy chunks cleanly using keyword retrieval (honest pgvector flag).
+    """Retrieve RBAC-scoped policy chunks using True Hybrid RAG (PostgreSQL) or keyword fallback.
 
     Returns ``(hits, retrieval_mode, insufficient_evidence, conflicting_evidence)``.
     """
     _py_ok, _srv_ok, _db_ok, mode = detect_pgvector_status(db)
-    effective_mode: RetrievalMode = "KEYWORD_ONLY_PGVECTOR_UNAVAILABLE" if mode != "HYBRID_PGVECTOR" else "HYBRID_PGVECTOR"
+    effective_mode: RetrievalMode = mode
     dialect = db.get_bind().dialect.name
 
     stmt = (
@@ -170,6 +190,19 @@ def retrieve_knowledge_chunks(
     else:
         stmt = stmt.where(KnowledgeDocument.status == KnowledgeDocumentStatus.ACTIVE.value)
 
+    # Enforce policy validity window consistently across SQLite and PostgreSQL.
+    ref_date = as_of_date if as_of_date is not None else utc_now().date()
+    stmt = stmt.where(
+        or_(
+            KnowledgeDocument.effective_date.is_(None),
+            KnowledgeDocument.effective_date <= ref_date,
+        ),
+        or_(
+            KnowledgeDocument.expiry_date.is_(None),
+            KnowledgeDocument.expiry_date >= ref_date,
+        ),
+    )
+
     if department_id:
         stmt = stmt.where(KnowledgeDocument.department_id == department_id)
     if category_id:
@@ -179,24 +212,122 @@ def retrieve_knowledge_chunks(
     if not query_tokens:
         return [], effective_mode, True, False
 
+    candidate_k = max(top_k * 2, 10)
+
+    # Branch 1: True Hybrid RAG on PostgreSQL when pgvector and embeddings are available
+    if dialect == "postgresql" and effective_mode == "HYBRID_PGVECTOR":
+        fts_ranked_ids: list[str] = []
+        vec_ranked_ids: list[str] = []
+        entities_by_id: dict[str, tuple[KnowledgeChunk, KnowledgeDocument]] = {}
+
+        # 1. FTS search
+        fts_terms = [
+            cleaned
+            for tok in query_tokens
+            if len(cleaned := re.sub(r"[^a-z0-9]", "", tok.lower())) >= 2
+        ]
+        unique_terms = list(dict.fromkeys(fts_terms))[:12]
+        if unique_terms:
+            ts_query = func.to_tsquery("english", " | ".join(unique_terms))
+            ts_vector = func.to_tsvector(
+                "english",
+                KnowledgeDocument.title + " " + KnowledgeChunk.chunk_text,
+            )
+            rank_expr = func.ts_rank_cd(ts_vector, ts_query)
+            fts_stmt = (
+                stmt.add_columns(rank_expr.label("rank"))
+                .where(ts_vector.op("@@")(ts_query))
+                .order_by(rank_expr.desc(), KnowledgeChunk.chunk_id.asc())
+                .limit(candidate_k)
+            )
+            for chunk, doc, _rank in db.execute(fts_stmt).all():
+                fts_ranked_ids.append(chunk.chunk_id)
+                entities_by_id[chunk.chunk_id] = (chunk, doc)
+
+        # 2. Vector search via cosine distance (<=> operator)
+        try:
+            emb_svc = embedding_service or get_embedding_service(force_mock=False)
+            query_vector = emb_svc.embed_query(query_text)
+            cosine_dist = KnowledgeChunk.embedding.cosine_distance(query_vector)
+            vec_stmt = (
+                stmt.add_columns(cosine_dist.label("dist"))
+                .where(KnowledgeChunk.embedding.is_not(None))
+                .order_by(cosine_dist.asc(), KnowledgeChunk.chunk_id.asc())
+                .limit(candidate_k)
+            )
+            for chunk, doc, _dist in db.execute(vec_stmt).all():
+                vec_ranked_ids.append(chunk.chunk_id)
+                entities_by_id[chunk.chunk_id] = (chunk, doc)
+        except (EmbeddingError, Exception):
+            # If query embedding fails at runtime, fall back gracefully to FTS hits
+            effective_mode = "KEYWORD_ONLY_PGVECTOR_UNAVAILABLE"
+
+        # 3. Combine via Reciprocal Rank Fusion
+        ranked_lists = [lst for lst in [fts_ranked_ids, vec_ranked_ids] if lst]
+        if ranked_lists:
+            fused = reciprocal_rank_fusion(ranked_lists, k=60)
+            hits: list[RetrievedChunkEvidence] = []
+            for chunk_id, rrf_score in fused[: max(1, top_k)]:
+                chunk, doc = entities_by_id[chunk_id]
+                in_fts = chunk_id in fts_ranked_ids
+                in_vec = chunk_id in vec_ranked_ids
+                src_label: Literal["KEYWORD_FTS", "KEYWORD_LEXICAL", "VECTOR_PGVECTOR", "HYBRID_RRF"] = (
+                    "HYBRID_RRF" if (in_fts and in_vec) else ("VECTOR_PGVECTOR" if in_vec else "KEYWORD_FTS")
+                )
+                hits.append(
+                    RetrievedChunkEvidence(
+                        chunk_id=chunk.chunk_id,
+                        document_id=doc.document_id,
+                        source_key=doc.source_key,
+                        title=doc.title,
+                        version=doc.version,
+                        status=doc.status,
+                        department_id=doc.department_id,
+                        category_id=doc.category_id,
+                        source_origin=doc.source_origin,
+                        is_synthetic=doc.is_synthetic,
+                        access_scope=doc.access_scope,
+                        excerpt=chunk.chunk_text[:DEFAULT_CHUNK_SIZE_CHARS],
+                        score=round(rrf_score, 4),
+                        retrieval_source=src_label,
+                    )
+                )
+            insufficient = len(hits) == 0
+            versions_by_key: dict[str, set[int]] = {}
+            for hit in hits:
+                versions_by_key.setdefault(hit.source_key, set()).add(hit.version)
+            conflicting = any(len(vers) > 1 for vers in versions_by_key.values())
+            return hits, effective_mode, insufficient, conflicting
+
+    # Branch 2: PostgreSQL FTS keyword-only fallback
     scored: list[tuple[float, KnowledgeChunk, KnowledgeDocument, Literal["KEYWORD_FTS", "KEYWORD_LEXICAL"]]] = []
 
     if dialect == "postgresql":
-        # Use native PostgreSQL full-text ranking without pre-loading all chunks into memory.
-        ts_query = func.plainto_tsquery("english", query_text)
-        ts_vector = func.to_tsvector("english", KnowledgeChunk.chunk_text)
-        rank_expr = func.ts_rank_cd(ts_vector, ts_query)
-        fts_stmt = (
-            stmt.add_columns(rank_expr.label("rank"))
-            .where(ts_vector.op("@@")(ts_query))
-            .order_by(rank_expr.desc(), KnowledgeChunk.chunk_id.asc())
-            .limit(max(1, top_k * 2))
-        )
-        fts_rows = list(db.execute(fts_stmt).all())
-        for chunk, doc, rank in fts_rows:
-            norm_rank = round(min(1.0, float(rank or 0.0)), 4)
-            scored.append((norm_rank, chunk, doc, "KEYWORD_FTS"))
+        fts_terms = [
+            cleaned
+            for tok in query_tokens
+            if len(cleaned := re.sub(r"[^a-z0-9]", "", tok.lower())) >= 2
+        ]
+        unique_terms = list(dict.fromkeys(fts_terms))[:12]
+        if unique_terms:
+            ts_query = func.to_tsquery("english", " | ".join(unique_terms))
+            ts_vector = func.to_tsvector(
+                "english",
+                KnowledgeDocument.title + " " + KnowledgeChunk.chunk_text,
+            )
+            rank_expr = func.ts_rank_cd(ts_vector, ts_query)
+            fts_stmt = (
+                stmt.add_columns(rank_expr.label("rank"))
+                .where(ts_vector.op("@@")(ts_query))
+                .order_by(rank_expr.desc(), KnowledgeChunk.chunk_id.asc())
+                .limit(max(1, top_k * 2))
+            )
+            fts_rows = list(db.execute(fts_stmt).all())
+            for chunk, doc, rank in fts_rows:
+                norm_rank = round(min(1.0, float(rank or 0.0)), 4)
+                scored.append((norm_rank, chunk, doc, "KEYWORD_FTS"))
     else:
+        # SQLite lexical fallback
         rows = list(db.execute(stmt).all())
         if not rows:
             return [], effective_mode, True, False
@@ -229,8 +360,6 @@ def retrieve_knowledge_chunks(
     ]
 
     insufficient_evidence = len(hits) == 0 or hits[0].score < min_relevance_score
-
-    # Detect potential conflicting/outdated evidence (multiple versions/statuses for same source_key)
     versions_by_key: dict[str, set[int]] = {}
     for hit in hits:
         versions_by_key.setdefault(hit.source_key, set()).add(hit.version)
