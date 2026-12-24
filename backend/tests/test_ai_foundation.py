@@ -395,7 +395,12 @@ def test_gemini_provider_with_mocked_google_genai_sdk() -> None:
     assert captured["timeout_ms"] == 7500
     assert captured["model"] == "gemini-2.5-flash"
     assert captured["config"].response_mime_type == "application/json"
-    assert captured["config"].response_schema is SampleStructuredOutput
+    schema_arg = captured["config"].response_schema
+    assert isinstance(schema_arg, dict)
+    assert "additionalProperties" not in schema_arg
+    assert set(schema_arg.get("properties", {}).keys()) == set(
+        SampleStructuredOutput.model_fields.keys()
+    )
     assert captured["config"].http_options.timeout == 7500
     assert captured["config"].http_options.retry_options.attempts == 1
     assert resp.usage.prompt_tokens == 40

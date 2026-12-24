@@ -23,10 +23,12 @@ _SECRET_RE = re.compile(
 _EMAIL_RE = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )
-_AADHAAR_RE = re.compile(r"(?<!\d)\d{4}[\s-]?\d{4}[\s-]?\d{4}(?!\d)")
+_AADHAAR_RE = re.compile(
+    r"(?<![0-9\u0966-\u096f])[0-9\u0966-\u096f]{4}[\s-]?[0-9\u0966-\u096f]{4}[\s-]?[0-9\u0966-\u096f]{4}(?![0-9\u0966-\u096f])"
+)
 _PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 _PHONE_RE = re.compile(
-    r"(?<!\w)(?:\+91[\s-]?)?0?[6-9]\d{4}[\s-]?\d{5}(?!\d)"
+    r"(?<!\w)(?:\+91[\s-]?)?[0\u0966]?[6-9\u096c-\u096f][0-9\u0966-\u096f]{4}[\s-]?[0-9\u0966-\u096f]{5}(?![0-9\u0966-\u096f])"
 )
 _LABELED_ID_RE = re.compile(
     r"\b(?:citizen[_\s-]?id|user[_\s-]?id|applicant[_\s-]?id|voter[_\s-]?id|epic[_\s-]?(?:no|id)|"

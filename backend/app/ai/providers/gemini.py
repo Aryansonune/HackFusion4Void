@@ -30,6 +30,27 @@ from app.ai.errors import (
 ClientFactory = Callable[..., Any]
 
 
+def build_gemini_response_schema(output_schema: type[BaseModel]) -> dict[str, Any]:
+    """Return a Gemini-compatible schema dict without unsupported ``additionalProperties``.
+
+    Strict ``extra="forbid"`` validation is still enforced server-side via Pydantic v2
+    when parsing the model response.
+    """
+
+    def _strip(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {
+                key: _strip(val)
+                for key, val in node.items()
+                if key != "additionalProperties"
+            }
+        if isinstance(node, list):
+            return [_strip(item) for item in node]
+        return node
+
+    return _strip(output_schema.model_json_schema())
+
+
 def _default_client_factory(*, api_key: str, timeout_ms: int) -> genai.Client:
     """Create a configured google-genai Client with SDK retries disabled cleanly."""
     http_options = genai_types.HttpOptions(
@@ -209,7 +230,7 @@ class GeminiLLMProvider:
                 temperature=temperature,
                 max_output_tokens=max_output_tokens,
                 response_mime_type="application/json",
-                response_schema=request.output_schema,
+                response_schema=build_gemini_response_schema(request.output_schema),
                 http_options=genai_types.HttpOptions(
                     timeout=timeout_ms,
                     retry_options=genai_types.HttpRetryOptions(attempts=1),

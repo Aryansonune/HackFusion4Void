@@ -20,6 +20,7 @@ from app.ai.providers.gemini import (
     _default_client_factory,
     _extract_token_usage,
     _map_api_error,
+    build_gemini_response_schema,
 )
 from app.ai.speech.contracts import (
     CAPABILITY_BY_LANGUAGE,
@@ -121,7 +122,7 @@ class GeminiSpeechProvider:
                 temperature=0.0,
                 max_output_tokens=2048,
                 response_mime_type="application/json",
-                response_schema=_GeminiSpeechOutputSchema,
+                response_schema=build_gemini_response_schema(_GeminiSpeechOutputSchema),
                 http_options=genai_types.HttpOptions(
                     timeout=timeout_ms,
                     retry_options=genai_types.HttpRetryOptions(attempts=1),
