@@ -1,6 +1,6 @@
 """Create Phase 4.9 resolution_recommendations table for grounded advisory recommendations.
 
-Revision ID: 0013_phase49_resolution_recommendations
+Revision ID: 0013_phase49_recommendations
 Revises: 0012_phase48_pgvector_embeddings
 Create Date: 2026-12-25 01:22:00
 """
@@ -11,7 +11,7 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision: str = "0013_phase49_resolution_recommendations"
+revision: str = "0013_phase49_recommendations"
 down_revision: Union[str, Sequence[str], None] = "0012_phase48_pgvector_embeddings"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

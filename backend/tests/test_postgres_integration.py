@@ -137,7 +137,7 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0013_phase49_resolution_recommendations"
+_EXPECTED_ALEMBIC_HEAD = "0013_phase49_recommendations"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
