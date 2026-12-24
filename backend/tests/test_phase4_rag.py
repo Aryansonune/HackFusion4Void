@@ -18,7 +18,7 @@ from app.ai.rag_ingestion import (
     validate_content_format,
     validate_source_key,
 )
-from app.ai.rag_retrieval import reciprocal_rank_fusion
+from app.ai.rag_retrieval import is_pgvector_python_installed, reciprocal_rank_fusion
 from app.api.deps import get_db
 from app.config import settings
 from app.core.security import create_access_token, hash_password
@@ -140,6 +140,9 @@ def rag_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "database_url", db_url)
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
     monkeypatch.setattr(settings, "approved_audit_model_names", ["gemini-2.5-flash"])
+    # Ensure offline RAG tests never call live Gemini APIs.
+    monkeypatch.setattr(settings, "gemini_api_key", None)
+    monkeypatch.setattr(settings, "ai_embedding_provider", "gemini")
 
     command.upgrade(_build_alembic_cfg(db_url), "head")
 
@@ -274,10 +277,10 @@ def test_kb_idempotent_ingestion_versioning_superseding_and_diagnostics(rag_env)
     statuses = {d["version"]: d["status"] for d in r_vers.json()["items"]}
     assert statuses == {2: "ACTIVE", 1: "SUPERSEDED"}
 
-    # Honest diagnostics: pgvector is NOT installed / NOT faked
+    # Honest diagnostics: DB pgvector extension is NOT enabled on SQLite / NOT faked
     diag = client.get("/api/v1/admin/knowledge/diagnostics", headers=admin_hdr).json()
     assert diag["retrieval_mode"] == "KEYWORD_ONLY_PGVECTOR_UNAVAILABLE"
-    assert diag["pgvector_python_installed"] is False
+    assert diag["pgvector_python_installed"] is is_pgvector_python_installed()
     assert diag["pgvector_db_extension_enabled"] is False
     assert diag["active_documents"] == 1
     assert diag["superseded_documents"] == 1
@@ -506,3 +509,220 @@ def test_audit_regression_fixes_chunk_collision_nfc_unassigned_officer_and_excer
     )
     assert r_search.status_code == 200
     assert any(tail_marker in h["excerpt"] for h in r_search.json()["hits"])
+
+
+def test_policy_validity_filtering_and_synthetic_corpus_files(rag_env) -> None:
+    from datetime import date
+
+    from app.ai.rag_retrieval import retrieve_knowledge_chunks
+
+    client, sf = rag_env
+    toks = _seed_rag_users(sf)
+    admin_hdr = {"Authorization": f"Bearer {toks['admin']}"}
+    water_hdr = {"Authorization": f"Bearer {toks['officer_d002']}"}
+
+    # 1. All 6 synthetic demo policy Markdown files exist and are clearly labeled
+    docs_dir = DATASET_DIR / "knowledge_docs"
+    md_files = sorted(p for p in docs_dir.glob("*.md") if p.name.lower() != "readme.md")
+    assert len(md_files) == 6
+    for md_path in md_files:
+        raw = md_path.read_text(encoding="utf-8")
+        assert "SYNTHETIC DEMO POLICY" in raw
+        norm = normalize_document_text(raw)
+        chunks = chunk_document_text(norm, source_key=md_path.stem.replace("_", "-"), version=1)
+        assert len(chunks) >= 1
+
+    # 2. Invalid date range (expiry_date < effective_date) rejected with 422
+    r_bad = client.post(
+        "/api/v1/admin/knowledge/documents",
+        headers=admin_hdr,
+        json={
+            "source_key": "validity-bad-dates",
+            "version": 1,
+            "title": "Invalid Date Window Policy",
+            "department_id": "D002",
+            "category_id": "C004",
+            "access_scope": "OFFICER_DEPARTMENT",
+            "effective_date": "2026-06-01",
+            "expiry_date": "2026-05-01",
+            "content_text": "Synthetic valve inspection guidance with invalid date range.",
+        },
+    )
+    assert r_bad.status_code == 422
+
+    # 3. Seed 4 documents covering current, future, expired, and no-expiry windows
+    docs = [
+        {
+            "source_key": "validity-current-sop",
+            "version": 1,
+            "title": "Current Active Water Valve Policy",
+            "department_id": "D002",
+            "category_id": "C004",
+            "access_scope": "OFFICER_DEPARTMENT",
+            "effective_date": "2026-01-01",
+            "expiry_date": "2026-12-31",
+            "content_text": "Synthetic valve inspection guidance token VALIDITY_TOKEN_UNIQUE current window.",
+        },
+        {
+            "source_key": "validity-future-sop",
+            "version": 1,
+            "title": "Future Effective Water Valve Policy",
+            "department_id": "D002",
+            "category_id": "C004",
+            "access_scope": "OFFICER_DEPARTMENT",
+            "effective_date": "2027-06-01",
+            "expiry_date": "2027-12-31",
+            "content_text": "Synthetic valve inspection guidance token VALIDITY_TOKEN_UNIQUE future window.",
+        },
+        {
+            "source_key": "validity-expired-sop",
+            "version": 1,
+            "title": "Expired Water Valve Policy",
+            "department_id": "D002",
+            "category_id": "C004",
+            "access_scope": "OFFICER_DEPARTMENT",
+            "effective_date": "2025-01-01",
+            "expiry_date": "2025-12-31",
+            "content_text": "Synthetic valve inspection guidance token VALIDITY_TOKEN_UNIQUE expired window.",
+        },
+        {
+            "source_key": "validity-open-ended-sop",
+            "version": 1,
+            "title": "Open Ended Water Valve Policy",
+            "department_id": "D002",
+            "category_id": "C004",
+            "access_scope": "OFFICER_DEPARTMENT",
+            "effective_date": "2026-01-01",
+            "expiry_date": None,
+            "content_text": "Synthetic valve inspection guidance token VALIDITY_TOKEN_UNIQUE no expiry window.",
+        },
+    ]
+    for doc in docs:
+        resp = client.post("/api/v1/admin/knowledge/documents", headers=admin_hdr, json=doc)
+        assert resp.status_code == 201, resp.text
+
+    # 4. Retrieve as of 2026-06-15 -> only current + open-ended returned (future & expired excluded)
+    with sf() as db:
+        water_user = db.scalar(select(User).where(User.email == "officer.water.rag@nanded.demo.invalid"))
+        pwd_user = db.scalar(select(User).where(User.email == "officer.pwd.rag@nanded.demo.invalid"))
+        assert water_user is not None and pwd_user is not None
+
+        hits, _mode, insufficient, _conflict = retrieve_knowledge_chunks(
+            db,
+            user=water_user,
+            query_text="VALIDITY_TOKEN_UNIQUE valve inspection",
+            top_k=10,
+            min_relevance_score=0.05,
+            as_of_date=date(2026, 6, 15),
+        )
+        assert insufficient is False
+        returned_keys = {h.source_key for h in hits}
+        assert returned_keys == {"validity-current-sop", "validity-open-ended-sop"}
+
+        # Access-scope / department isolation remains intact alongside validity filter
+        pwd_hits, _m2, _ins2, _c2 = retrieve_knowledge_chunks(
+            db,
+            user=pwd_user,
+            query_text="VALIDITY_TOKEN_UNIQUE valve inspection",
+            top_k=10,
+            min_relevance_score=0.05,
+            as_of_date=date(2026, 6, 15),
+        )
+        assert pwd_hits == []
+
+    # 5. API path also respects validity & department filter cleanly
+    r_api = client.post(
+        "/api/v1/knowledge/search",
+        headers=water_hdr,
+        json={"query": "VALIDITY_TOKEN_UNIQUE valve inspection", "top_k": 10, "min_relevance_score": 0.05},
+    )
+    assert r_api.status_code == 200
+    assert {h["source_key"] for h in r_api.json()["hits"]} == {
+        "validity-current-sop",
+        "validity-open-ended-sop",
+    }
+
+
+def test_migration_0011_downgrade_and_upgrade(tmp_path: Path) -> None:
+    mig_db = tmp_path / "mig0011.db"
+    cfg = _build_alembic_cfg(f"sqlite:///{mig_db.as_posix()}")
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0010_phase46_sla_escalations")
+    command.upgrade(cfg, "head")
+
+
+def test_rag_redacts_pii_in_evidence_and_devanagari_identifiers(rag_env) -> None:
+    from app.ai.redaction import redact_grievance_text
+
+    # 1. Devanagari mobile & Aadhaar-like IDs are redacted deterministically
+    dev_sample = "माझा मोबाईल ९८७६५४३२१० आणि आधार १२३४ ५६७८ ९०१२ आहे; Ward 4."
+    dev_res = redact_grievance_text(dev_sample, policy_sensitive=False, policy_identity_hiding=False)
+    assert "९८७६५४३२१०" not in dev_res.redacted_text
+    assert "१२३४ ५६७८ ९०१२" not in dev_res.redacted_text
+    assert "Ward 4" in dev_res.redacted_text
+    assert dev_res.summary.phone_count >= 1
+    assert dev_res.summary.aadhaar_like_count >= 1
+
+    # 2. Outbound RAG prompt redacts PII inside BOTH query AND retrieved KB evidence chunks
+    client, sf = rag_env
+    toks = _seed_rag_users(sf)
+    admin_hdr = {"Authorization": f"Bearer {toks['admin']}"}
+    r_ing = client.post(
+        "/api/v1/admin/knowledge/documents",
+        headers=admin_hdr,
+        json={
+            "source_key": "water-pii-redaction-check",
+            "version": 1,
+            "title": "Water Valve SOP Redaction Check",
+            "department_id": "D002",
+            "category_id": "C004",
+            "access_scope": "OFFICER_ALL",
+            "content_text": (
+                "Synthetic water valve inspection procedure. "
+                "Accidental contact 9876543210 and demo@example.com with PAN ABCDE1234F."
+            ),
+        },
+    )
+    assert r_ing.status_code == 201, r_ing.text
+
+    captured_prompts: list[str] = []
+
+    class _CapturingMockProvider(MockLLMProvider):
+        def generate_structured(self, request, **kwargs):
+            captured_prompts.append(request.user_content)
+            return super().generate_structured(request, **kwargs)
+
+    ai_cfg = AIConfig(
+        provider=AIProviderName.MOCK,
+        default_model="gemini-2.5-flash",
+        approved_models=("gemini-2.5-flash",),
+        max_retries=0,
+    )
+    gw = LLMGateway(
+        config=ai_cfg,
+        provider=_CapturingMockProvider(
+            scripted_steps=[
+                MockStep(
+                    payload=RAGModelAnswerOutput(
+                        answer="Inspect the water valve per the synthetic demo procedure.",
+                        cited_chunk_ids=[],
+                        insufficient_evidence=False,
+                        conflicting_evidence_notes=[],
+                        recommended_officer_action="Schedule field valve inspection.",
+                    )
+                )
+            ]
+        ),
+    )
+    app.dependency_overrides[get_rag_llm_gateway] = lambda: gw
+
+    r_q = client.post(
+        "/api/v1/knowledge/rag-query",
+        headers=admin_hdr,
+        json={"query": "water valve inspection ९८७६५४३२१० citizen@example.com"},
+    )
+    assert r_q.status_code == 200, r_q.text
+    assert len(captured_prompts) == 1
+    sent = captured_prompts[0]
+    for leaked in ("9876543210", "९८७६५४३२१०", "demo@example.com", "citizen@example.com", "ABCDE1234F"):
+        assert leaked not in sent, f"PII leaked into outbound LLM prompt: {leaked}"

@@ -137,7 +137,7 @@ _PG_CONNECT_ARGS = {
     "options": "-c lock_timeout=5000 -c statement_timeout=10000",
 }
 
-_EXPECTED_ALEMBIC_HEAD = "0010_phase46_sla_escalations"
+_EXPECTED_ALEMBIC_HEAD = "0012_phase48_pgvector_embeddings"
 _EXPECTED_PUBLIC_TABLES = frozenset(
     {
         "alembic_version",
