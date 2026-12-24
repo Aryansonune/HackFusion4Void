@@ -70,6 +70,14 @@ class Settings(BaseSettings):
     duplicate_time_window_days: int = Field(default=30, ge=1, le=365)
     duplicate_max_candidates: int = Field(default=10, ge=1, le=50)
 
+    # Phase 4.8 pgvector + Gemini Embeddings & Hybrid RAG
+    ai_embedding_provider: str = Field(default="gemini")
+    ai_embedding_model: str = Field(default="gemini-embedding-001")
+    ai_embedding_dimensions: int = Field(default=768, ge=64, le=2000)
+    ai_embedding_timeout_seconds: float = Field(default=15.0, ge=1.0, le=120.0)
+    ai_embedding_max_retries: int = Field(default=2, ge=0, le=5)
+    rag_hybrid_candidate_limit: int = Field(default=20, ge=1, le=100)
+
     # Phase 4.6 Optional Langfuse Observability (disabled by default; SDK optional)
     langfuse_enabled: bool = Field(default=False)
     langfuse_public_key: str | None = Field(default=None, repr=False)
@@ -77,7 +85,7 @@ class Settings(BaseSettings):
     langfuse_base_url: str | None = Field(default=None)
     langfuse_environment: str = Field(default="development")
 
-    @field_validator("ai_provider", "speech_provider")
+    @field_validator("ai_provider", "speech_provider", "ai_embedding_provider")
     @classmethod
     def validate_ai_provider(cls, value: str) -> str:
         normalized = value.strip().lower()

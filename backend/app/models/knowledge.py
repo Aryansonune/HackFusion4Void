@@ -2,8 +2,10 @@
 
 from datetime import date, datetime
 from enum import Enum
+import json
 import uuid
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -13,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
     func,
 )
@@ -20,6 +23,39 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 from app.db.types import UTCDateTime, utc_now
+
+
+DEFAULT_EMBEDDING_DIMENSIONS = 768
+
+
+class EmbeddingVectorType(TypeDecorator):
+    """Dual-dialect embedding vector type: pgvector ``vector(N)`` on PostgreSQL, JSON text on SQLite."""
+
+    impl = Text
+    cache_ok = True
+
+    def __init__(self, dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS) -> None:
+        super().__init__()
+        self.dimensions = dimensions
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(Vector(self.dimensions))
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if dialect.name == "postgresql":
+            return [float(x) for x in value]
+        return json.dumps([float(x) for x in value])
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if dialect.name == "postgresql":
+            return [float(x) for x in value]
+        return [float(x) for x in json.loads(value)]
 
 
 class KnowledgeSourceOrigin(str, Enum):
@@ -125,6 +161,7 @@ class KnowledgeDocument(Base):
         index=True,
     )
     effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     content_text: Mapped[str] = mapped_column(Text, nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -207,6 +244,10 @@ class KnowledgeChunk(Base):
         String(32),
         nullable=False,
         default=KnowledgeEmbeddingStatus.PENDING_PGVECTOR.value,
+    )
+    embedding: Mapped[list[float] | None] = mapped_column(
+        EmbeddingVectorType(DEFAULT_EMBEDDING_DIMENSIONS),
+        nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),

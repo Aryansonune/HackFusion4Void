@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.ai.rag_contracts import RetrievalMode, RetrievedChunkEvidence
 from app.models.knowledge import (
@@ -29,11 +29,22 @@ class KnowledgeDocumentIngestRequest(BaseModel):
     is_synthetic: bool = True
     access_scope: KnowledgeAccessScope = KnowledgeAccessScope.OFFICER_DEPARTMENT
     effective_date: date | None = None
+    expiry_date: date | None = None
 
     @field_validator("title")
     @classmethod
     def _clean_title(cls, value: str) -> str:
         return validate_non_blank_text(value, "title")
+
+    @model_validator(mode="after")
+    def _validate_date_window(self) -> "KnowledgeDocumentIngestRequest":
+        if (
+            self.effective_date is not None
+            and self.expiry_date is not None
+            and self.expiry_date < self.effective_date
+        ):
+            raise ValueError("expiry_date must be on or after effective_date.")
+        return self
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -52,6 +63,7 @@ class KnowledgeDocumentResponse(BaseModel):
     access_scope: KnowledgeAccessScope
     status: KnowledgeDocumentStatus
     effective_date: date | None
+    expiry_date: date | None
     content_sha256: str
     chunk_count: int
     created_by_user_id: str | None
