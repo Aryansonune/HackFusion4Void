@@ -316,6 +316,7 @@ describe('Phase 4.6 Officer/Admin Operational UI', () => {
       return jsonResponse({ detail: 'Not found' }, 404)
     })
 
+    window.history.replaceState(null, '', '/login')
     render(<App />)
     fireEvent.change(screen.getByLabelText(/Email/i), {
       target: { value: 'mystery@nanded.demo.invalid' },

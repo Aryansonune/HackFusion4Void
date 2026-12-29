@@ -1,0 +1,291 @@
+.ofc-id-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  perspective: 1100px;
+  padding: 0.75rem 0 0.25rem;
+}
+
+/* Lanyard clip above the badge */
+.ofc-id-lanyard {
+  position: relative;
+  width: 56px;
+  height: 16px;
+  border-radius: 999px;
+  background: linear-gradient(145deg, #273225, #111610);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.22),
+    0 6px 12px rgba(17, 22, 16, 0.18);
+  margin-bottom: -8px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ofc-id-clip {
+  width: 24px;
+  height: 5px;
+  border-radius: 999px;
+  background: #c8ff2e;
+}
+
+/* 3s continuous rotation, 5s pause on front (total 8s loop) */
+.ofc-id-rotator {
+  position: relative;
+  width: 238px;
+  height: 300px;
+  transform-style: preserve-3d;
+  animation: ofc-id-spin 8s cubic-bezier(0.45, 0.05, 0.35, 1) infinite;
+}
+
+.ofc-id-stage:hover .ofc-id-rotator {
+  animation-play-state: paused;
+}
+
+@keyframes ofc-id-spin {
+  0% {
+    transform: rotateY(0deg);
+  }
+  37.5% {
+    /* 3s of 8s = 37.5% -> 1 full smooth rotation */
+    transform: rotateY(360deg);
+  }
+  100% {
+    /* 5s pause flat facing the officer */
+    transform: rotateY(360deg);
+  }
+}
+
+.ofc-id-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 26px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  /* Claymorphism 3D inflated surface */
+  box-shadow:
+    inset 6px 6px 14px rgba(255, 255, 255, 0.9),
+    inset -6px -8px 16px rgba(132, 180, 20, 0.16),
+    0 18px 34px rgba(17, 22, 16, 0.14),
+    0 4px 10px rgba(17, 22, 16, 0.08);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+}
+
+.ofc-id-front {
+  padding: 1.1rem 1rem 0.9rem;
+  align-items: center;
+  text-align: center;
+  justify-content: space-between;
+  background: linear-gradient(155deg, #f8ffe3 0%, #e7ffb0 42%, #d2f6e5 100%);
+}
+
+/* Subtle light sweep during spin */
+.ofc-id-sheen {
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 65%
+  );
+  animation: ofc-id-sheen 8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes ofc-id-sheen {
+  0% { transform: translateX(-65%); opacity: 0; }
+  18% { opacity: 0.9; }
+  37.5% { transform: translateX(65%); opacity: 0; }
+  100% { transform: translateX(65%); opacity: 0; }
+}
+
+.ofc-id-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  z-index: 1;
+}
+
+.ofc-id-org {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #1c281a;
+}
+
+.ofc-id-role-pill {
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  background: #111610;
+  color: #c8ff2e;
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  box-shadow: 0 4px 8px rgba(17, 22, 16, 0.18);
+}
+
+.ofc-id-photo-ring {
+  width: 108px;
+  height: 108px;
+  border-radius: 999px;
+  padding: 5px;
+  background: #ffffff;
+  box-shadow:
+    inset 3px 3px 8px rgba(255, 255, 255, 0.9),
+    inset -3px -3px 8px rgba(17, 22, 16, 0.08),
+    0 12px 22px rgba(17, 22, 16, 0.14);
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+
+.ofc-id-clay-avatar {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  display: block;
+}
+
+.ofc-id-info {
+  display: grid;
+  gap: 0.2rem;
+  width: 100%;
+  z-index: 1;
+}
+
+.ofc-id-name {
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #111610;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ofc-id-dept {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #36522e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ofc-id-motto {
+  width: 100%;
+  padding: 0.42rem 0.6rem;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: inset 2px 2px 5px rgba(255, 255, 255, 0.9);
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-style: italic;
+  color: #253322;
+  z-index: 1;
+}
+
+/* Back face */
+.ofc-id-back {
+  transform: rotateY(180deg);
+  background: linear-gradient(160deg, #ffffff 0%, #f1f7e8 100%);
+  justify-content: space-between;
+}
+
+.ofc-id-stripe {
+  height: 28px;
+  background: #111610;
+  margin-top: 18px;
+}
+
+.ofc-id-back-body {
+  padding: 0.85rem 1rem;
+  display: grid;
+  gap: 0.45rem;
+  text-align: center;
+  justify-items: center;
+}
+
+.ofc-id-back-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #c8ff2e;
+  color: #111610;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 12px rgba(17, 22, 16, 0.12);
+}
+
+.ofc-id-email {
+  margin: 0;
+  font-size: 0.72rem;
+  color: #4f584d;
+  word-break: break-all;
+}
+
+.ofc-id-meta {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid #e2e6de;
+  border-radius: 12px;
+  padding: 0.5rem 0.65rem;
+}
+
+.ofc-id-meta span {
+  display: block;
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  color: #6c7369;
+  font-weight: 700;
+}
+
+.ofc-id-meta b {
+  font-size: 0.72rem;
+  color: #111610;
+}
+
+.ofc-id-note {
+  margin: 0;
+  font-size: 0.66rem;
+  color: #5d645b;
+  line-height: 1.35;
+}
+
+.ofc-id-barcode {
+  height: 22px;
+  margin: 0 1.25rem 1rem;
+  border-radius: 4px;
+  background: repeating-linear-gradient(
+    90deg,
+    #111610 0 2px,
+    transparent 2px 4px,
+    #111610 4px 5px,
+    transparent 5px 8px,
+    #111610 8px 11px,
+    transparent 11px 13px
+  );
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ofc-id-rotator,
+  .ofc-id-sheen {
+    animation: none !important;
+  }
+}

@@ -406,6 +406,7 @@ describe('Phase 4.10 Officer/Admin Resolution Recommendation Review Panel', () =
       return jsonResponse({}, 404)
     })
 
+    window.history.replaceState(null, '', '/login')
     render(<App />)
     fireEvent.change(screen.getByLabelText(/Email/i), {
       target: { value: 'cit@nanded.demo.invalid' },
@@ -416,7 +417,7 @@ describe('Phase 4.10 Officer/Admin Resolution Recommendation Review Panel', () =
     fireEvent.click(screen.getByRole('button', { name: /Sign In/i }))
 
     expect(
-      await screen.findByText(/Citizen Grievance Conversational Intake/i),
+      await screen.findByText(/Citizen Grievance Portal/i),
     ).toBeInTheDocument()
     expect(
       screen.queryByText('Resolution Recommendation Review'),

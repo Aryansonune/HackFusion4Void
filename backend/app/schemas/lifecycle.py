@@ -444,7 +444,14 @@ def build_officer_detail_response(
         policy_sla_days=grievance.policy_sla_days,
         policy_sensitive=grievance.policy_sensitive,
         policy_identity_hiding=identity_hiding,
-        policy_default_priority=GrievancePriority(grievance.policy_default_priority),
+        policy_default_priority=GrievancePriority(
+    {
+        "P1": "CRITICAL",
+        "P2": "HIGH",
+        "P3": "MEDIUM",
+        "P4": "LOW",
+    }.get(str(grievance.policy_default_priority).upper(), grievance.policy_default_priority)
+),
         policy_auto_resolution_allowed=grievance.policy_auto_resolution_allowed,
         policy_requires_human_review=grievance.policy_requires_human_review,
         policy_auto_close_allowed=grievance.policy_auto_close_allowed,

@@ -1,19 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { ApiClientError } from '../api/intakeClient.ts'
 import {
   adjudicateDisputedGrievance,
   dispatchMockEscalation,
   fetchDisputedGrievances,
   fetchOperationalGrievanceDetail,
+  fetchOperationalGrievances,
   fetchSlaAlerts,
 } from '../api/operationsClient.ts'
 import { AutomationPanel } from './AutomationPanel.tsx'
 import { CommunicationPanel } from './CommunicationPanel.tsx'
 import { EvaluationObservabilityTab } from './EvaluationObservabilityTab.tsx'
+import { OfficerGrievanceDetailPanel } from './officer/OfficerGrievanceDetailPanel.tsx'
+import './officer/officer.css'
 import {
   ResolutionRecommendationPanel,
   type CaseContextSummary,
 } from './ResolutionRecommendationPanel.tsx'
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  Input,
+  LanguageSelector,
+  Select,
+  Skeleton,
+  StatusIndicator,
+  ToastProvider,
+} from './ui/index.ts'
 import { WorkflowOrchestrationPanel } from './WorkflowOrchestrationPanel.tsx'
 import type {
   AdminAdjudicateAction,
@@ -29,6 +44,7 @@ interface OperationsWorkspaceProps {
   userEmail: string
   role: 'OFFICER' | 'ADMIN'
   onSignOut: () => void
+  embedded?: boolean
 }
 
 const RISK_LABEL: Record<SlaRiskLevel, string> = {
@@ -69,8 +85,17 @@ export function OperationsWorkspace({
   userEmail,
   role,
   onSignOut,
+  embedded = false,
 }: OperationsWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<'sla' | 'disputes' | 'eval'>('sla')
+  const { t } = useTranslation(['officer', 'common', 'admin'])
+  const [activeTab, setActiveTab] = useState<'sla' | 'queue' | 'disputes' | 'eval'>('sla')
+
+  // Operational queue state
+  const [queueItems, setQueueItems] = useState<OperationalGrievanceListItem[]>([])
+  const [queueLoading, setQueueLoading] = useState(true)
+  const [queueError, setQueueError] = useState<string | null>(null)
+  const [queueSearch, setQueueSearch] = useState('')
+  const [queueStatusFilter, setQueueStatusFilter] = useState('ALL')
 
   // SLA alerts state
   const [alerts, setAlerts] = useState<SlaAlertItem[]>([])
@@ -143,6 +168,27 @@ export function OperationsWorkspace({
     }
   }, [token, role])
 
+  const loadQueue = useCallback(
+    async (statusOverride?: string) => {
+      setQueueLoading(true)
+      setQueueError(null)
+      const targetStatus = statusOverride ?? queueStatusFilter
+      try {
+        const data = await fetchOperationalGrievances(
+          token,
+          role,
+          targetStatus === 'ALL' ? undefined : targetStatus,
+        )
+        setQueueItems(data.items)
+      } catch (err) {
+        setQueueError(mapErrorMessage(err))
+      } finally {
+        setQueueLoading(false)
+      }
+    },
+    [token, role, queueStatusFilter],
+  )
+
   useEffect(() => {
     let active = true
     async function init() {
@@ -165,12 +211,42 @@ export function OperationsWorkspace({
       } finally {
         if (active) setDisputesLoading(false)
       }
+      try {
+        const data = await fetchOperationalGrievances(token, role)
+        if (active) setQueueItems(data.items)
+      } catch (err) {
+        if (active) setQueueError(mapErrorMessage(err))
+      } finally {
+        if (active) setQueueLoading(false)
+      }
     }
     void init()
     return () => {
       active = false
     }
   }, [token, role])
+
+  const breachedCount = useMemo(
+    () => alerts.filter((item) => item.risk_level === 'BREACHED').length,
+    [alerts],
+  )
+
+  const filteredQueueItems = useMemo(() => {
+    const q = queueSearch.trim().toLowerCase()
+    return queueItems.filter((item) => {
+      if (queueStatusFilter !== 'ALL' && item.status !== queueStatusFilter) {
+        return false
+      }
+      if (!q) return true
+      return (
+        item.grievance_id.toLowerCase().includes(q) ||
+        item.department_id.toLowerCase().includes(q) ||
+        item.policy_category.toLowerCase().includes(q) ||
+        item.status.toLowerCase().includes(q) ||
+        item.priority.toLowerCase().includes(q)
+      )
+    })
+  }, [queueItems, queueSearch, queueStatusFilter])
 
   async function handleConfirmEscalation() {
     if (!pendingEscalation || escalatingRef.current) return
@@ -250,57 +326,222 @@ export function OperationsWorkspace({
   }
 
   return (
-    <div className="ops-shell">
-      <header className="topbar">
-        <div>
-          <h1>{role === 'ADMIN' ? 'Admin Operational Console' : 'Officer Operational Workspace'}</h1>
-          <p className="muted small">
-            Signed in as <strong>{userEmail}</strong> ({role}) · Synthetic Nanded Demo Environment
-          </p>
-        </div>
-        <div className="topbar-actions">
+    <ToastProvider>
+      <div className={embedded ? 'ops-shell ops-embedded' : 'ops-shell'}>
+        <header className="topbar">
+          <div>
+            {embedded ? (
+              <h2 style={{ margin: 0, fontSize: '1.2rem' }}>{t('officer:adminTitle')}</h2>
+            ) : (
+              <h1>{role === 'ADMIN' ? t('officer:adminTitle') : t('officer:workspaceTitle')}</h1>
+            )}
+            <p className="muted small">
+              {t('officer:signedInMeta', { email: userEmail, role })}
+            </p>
+          </div>
+          <div className="topbar-actions">
+            <LanguageSelector variant="select" />
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={() => {
+                void loadAlerts()
+                void loadQueue()
+                void loadDisputes()
+              }}
+            >
+              {t('common:refresh')}
+            </button>
+            {!embedded && (
+              <button type="button" className="btn secondary" onClick={onSignOut}>
+                {t('common:signOut')}
+              </button>
+            )}
+          </div>
+        </header>
+
+        <section className="ops-summary-strip" aria-label="Operational summary">
+          <div className="ops-summary-cell">
+            <span className="ops-summary-label">{t('officer:summarySlaAlerts')}</span>
+            <span className="ops-summary-value">{alerts.length}</span>
+          </div>
+          <div className="ops-summary-cell">
+            <span className="ops-summary-label">{t('officer:summaryBreached')}</span>
+            <span className="ops-summary-value">{breachedCount}</span>
+          </div>
+          <div className="ops-summary-cell">
+            <span className="ops-summary-label">{t('officer:summaryDisputed')}</span>
+            <span className="ops-summary-value">{disputes.length}</span>
+          </div>
+          <div className="ops-summary-cell">
+            <span className="ops-summary-label">{t('officer:summaryQueue')}</span>
+            <span className="ops-summary-value">{queueItems.length}</span>
+          </div>
+        </section>
+
+        <nav className="tab-row" aria-label="Operational views">
           <button
             type="button"
-            className="btn secondary"
-            onClick={() => {
-              void loadAlerts()
-              void loadDisputes()
-            }}
+            className={`tab ${activeTab === 'sla' ? 'active' : ''}`}
+            aria-pressed={activeTab === 'sla'}
+            onClick={() => setActiveTab('sla')}
           >
-            Refresh
+            {t('officer:tabSlaAlerts', { count: alerts.length })}
           </button>
-          <button type="button" className="btn secondary" onClick={onSignOut}>
-            Sign Out
+          <button
+            type="button"
+            className={`tab ${activeTab === 'queue' ? 'active' : ''}`}
+            aria-pressed={activeTab === 'queue'}
+            onClick={() => setActiveTab('queue')}
+          >
+            {t('officer:tabQueue', { count: queueItems.length })}
           </button>
-        </div>
-      </header>
+          <button
+            type="button"
+            className={`tab ${activeTab === 'disputes' ? 'active' : ''}`}
+            aria-pressed={activeTab === 'disputes'}
+            onClick={() => setActiveTab('disputes')}
+          >
+            {t('officer:tabDisputed', { count: disputes.length })}
+          </button>
+          <button
+            type="button"
+            className={`tab ${activeTab === 'eval' ? 'active' : ''}`}
+            aria-pressed={activeTab === 'eval'}
+            onClick={() => setActiveTab('eval')}
+          >
+            {t('officer:tabEval')}
+          </button>
+        </nav>
 
-      <nav className="tab-row" aria-label="Operational views">
-        <button
-          type="button"
-          className={`tab ${activeTab === 'sla' ? 'active' : ''}`}
-          aria-pressed={activeTab === 'sla'}
-          onClick={() => setActiveTab('sla')}
-        >
-          SLA Alerts ({alerts.length})
-        </button>
-        <button
-          type="button"
-          className={`tab ${activeTab === 'disputes' ? 'active' : ''}`}
-          aria-pressed={activeTab === 'disputes'}
-          onClick={() => setActiveTab('disputes')}
-        >
-          Disputed Cases ({disputes.length})
-        </button>
-        <button
-          type="button"
-          className={`tab ${activeTab === 'eval' ? 'active' : ''}`}
-          aria-pressed={activeTab === 'eval'}
-          onClick={() => setActiveTab('eval')}
-        >
-          AI Evaluation &amp; Observability
-        </button>
-      </nav>
+        {activeTab === 'queue' && (
+          <section className="card" aria-labelledby="queue-heading">
+            <h2 id="queue-heading">{t('officer:queueHeading')}</h2>
+            <p className="muted small" style={{ marginBottom: '0.9rem' }}>
+              {t('officer:queueSubheading')}
+            </p>
+
+            <div className="ops-toolbar">
+              <div className="ops-toolbar-search">
+                <Input
+                  label={t('officer:searchQueueLabel')}
+                  placeholder={t('officer:searchQueuePlaceholder')}
+                  value={queueSearch}
+                  onChange={(e) => setQueueSearch(e.target.value)}
+                />
+              </div>
+              <div className="ops-toolbar-filter">
+                <Select
+                  label={t('officer:statusFilterLabel')}
+                  value={queueStatusFilter}
+                  onChange={(e) => {
+                    const next = e.target.value
+                    setQueueStatusFilter(next)
+                    void loadQueue(next)
+                  }}
+                >
+                  <option value="ALL">{t('officer:allStatuses')}</option>
+                  <option value="SUBMITTED">SUBMITTED</option>
+                  <option value="ASSIGNED">ASSIGNED</option>
+                  <option value="IN_PROGRESS">IN_PROGRESS</option>
+                  <option value="DISPUTED">DISPUTED</option>
+                  <option value="RESOLVED">RESOLVED</option>
+                  <option value="CLOSED">CLOSED</option>
+                  <option value="REJECTED">REJECTED</option>
+                </Select>
+              </div>
+            </div>
+
+            {queueLoading ? (
+              <div className="ops-skeleton-stack" aria-busy="true">
+                <Skeleton height={36} />
+                <Skeleton height={36} />
+                <Skeleton height={36} />
+              </div>
+            ) : queueError ? (
+              <ErrorState
+                title={t('officer:queueErrorTitle')}
+                message={queueError}
+                onRetry={() => void loadQueue()}
+              />
+            ) : filteredQueueItems.length === 0 ? (
+              <EmptyState
+                title={t('officer:emptyQueueTitle')}
+                description={t('officer:emptyQueueDesc')}
+                actionLabel={
+                  queueSearch || queueStatusFilter !== 'ALL' ? t('officer:clearFilters') : undefined
+                }
+                onAction={() => {
+                  setQueueSearch('')
+                  setQueueStatusFilter('ALL')
+                  void loadQueue('ALL')
+                }}
+              />
+            ) : (
+              <div className="ops-table-wrap">
+                <table className="ops-table">
+                  <thead>
+                    <tr>
+                      <th>Grievance ID</th>
+                      <th>{t('officer:categoryLabel')} &amp; {t('officer:departmentLabel')}</th>
+                      <th>Status</th>
+                      <th>{t('officer:priorityLabel')} &amp; SLA</th>
+                      <th>Created</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredQueueItems.map((item) => (
+                      <tr key={item.grievance_id}>
+                        <td>
+                          <code>{item.grievance_id}</code>
+                        </td>
+                        <td>
+                          <div>{item.policy_category}</div>
+                          <div className="small muted">{item.department_id}</div>
+                        </td>
+                        <td>
+                          <StatusIndicator status={item.status} />
+                        </td>
+                        <td>
+                          <div>{item.priority}</div>
+                          <div className="small muted">Due: {item.sla_due_at}</div>
+                        </td>
+                        <td className="small muted">{item.created_at}</td>
+                        <td>
+                          <div className="ops-action-row">
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              onClick={() => void handleLoadDetail(item.grievance_id)}
+                            >
+                              {t('officer:openDetails')}
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() =>
+                                setReviewCase({
+                                  grievance_id: item.grievance_id,
+                                  title: item.policy_category,
+                                  department_id: item.department_id,
+                                  priority: item.priority,
+                                  status: item.status,
+                                })
+                              }
+                            >
+                              {t('officer:reviewAi')}
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
 
       {activeTab === 'sla' && (
         <section className="card" aria-labelledby="sla-heading">
@@ -785,60 +1026,29 @@ export function OperationsWorkspace({
         />
       )}
 
-      {(detailLoading || detailError || selectedDetail) && (
-        <section className="card" style={{ marginTop: '1rem' }} aria-label="Grievance history">
-          <div className="topbar">
-            <h2>Grievance History &amp; Resolution</h2>
-            <button
-              type="button"
-              className="btn secondary small"
-              onClick={() => {
-                setSelectedDetail(null)
-                setDetailError(null)
-              }}
-            >
-              Close
-            </button>
-          </div>
-          {detailLoading && <p className="muted">Loading history…</p>}
-          {detailError && (
-            <div className="alert error" role="alert">
-              {detailError}
-            </div>
-          )}
-          {selectedDetail && (
-            <div className="stack">
-              <p className="small">
-                <strong>ID:</strong> <code>{selectedDetail.grievance_id}</code> ·{' '}
-                <strong>Status:</strong> {selectedDetail.status} ·{' '}
-                <strong>Department:</strong> {selectedDetail.department_id}
-              </p>
-              {selectedDetail.resolution_summary && (
-                <div className="missing-box">
-                  <strong>Latest Resolution Summary:</strong> {selectedDetail.resolution_summary}
-                </div>
-              )}
-              <ul className="turn-list">
-                {selectedDetail.history.map((h) => (
-                  <li key={h.history_id} className="turn citizen">
-                    <div className="turn-meta">
-                      <span>
-                        {h.from_status ?? 'INITIAL'} → <strong>{h.to_status}</strong>
-                      </span>
-                      <span>Actor: {h.actor_type}</span>
-                      <span>{h.created_at}</span>
-                    </div>
-                    <p>{h.citizen_summary}</p>
-                    {h.outcome_summary && (
-                      <p className="small muted">Outcome: {h.outcome_summary}</p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
-      )}
-    </div>
+      <OfficerGrievanceDetailPanel
+        key={selectedDetail?.grievance_id ?? 'none'}
+        token={token}
+        role={role}
+        detail={selectedDetail}
+        loading={detailLoading}
+        error={detailError}
+        onClose={() => {
+          setSelectedDetail(null)
+          setDetailError(null)
+        }}
+        onUpdated={(updatedDetail) => {
+          setSelectedDetail(updatedDetail)
+          void loadQueue()
+          void loadAlerts()
+          void loadDisputes()
+        }}
+        onOpenRecommendation={(caseSummary) => setReviewCase(caseSummary)}
+        onOpenCommunication={(caseSummary) => setCommCase(caseSummary)}
+        onOpenWorkflow={(caseSummary) => setWorkflowCase(caseSummary)}
+        onOpenAutomation={(caseSummary) => setAutomationCase(caseSummary)}
+      />
+      </div>
+    </ToastProvider>
   )
 }

@@ -97,6 +97,9 @@ export interface OperationalGrievanceDetail {
   priority: string
   resolution_summary: string | null
   resolution_actor: string | null
+  /** Backend `OfficerGrievanceDetailResponse` / `AdminGrievanceDetailResponse` field. */
+  status_history?: InternalHistoryEntry[] | null
+  /** Normalized canonical frontend history array. */
   history: InternalHistoryEntry[]
 }
 
@@ -105,6 +108,22 @@ export interface AdminAdjudicatePayload {
   citizen_summary: string
   internal_note?: string | null
   rejection_reason?: string | null
+}
+
+export type OfficerTransitionTargetStatus = 'IN_PROGRESS' | 'RESOLVED'
+
+export interface OfficerTransitionPayload {
+  target_status: OfficerTransitionTargetStatus
+  resolution_summary?: string | null
+  citizen_summary?: string | null
+  internal_note?: string | null
+}
+
+export interface AdminAssignPayload {
+  officer_user_id: string
+  department_id?: string | null
+  assignment_reason: string
+  citizen_summary?: string | null
 }
 
 /** Phase 4.9 Grounded Resolution Recommendation contracts. */
