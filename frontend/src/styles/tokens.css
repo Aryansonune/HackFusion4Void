@@ -1,0 +1,105 @@
+/* HackFusion 4.0 — Phase 4.15.1 Centralized Design Tokens
+ * Strict Visual Direction: Pure White (#FFFFFF) + Black (#111111)
+ * Zero green, teal, orange, beige, warm white, grey-filled cards, or decorative shadows.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Core Pure White + Black Colours */
+  --color-bg: #ffffff;
+  --color-surface: #ffffff;
+  --color-text-primary: #111111;
+  --color-text-secondary: #525252;
+
+  /* Actions */
+  --color-action-primary: #111111;
+  --color-action-primary-hover: #262626;
+  --color-action-primary-text: #ffffff;
+
+  /* Subtle Editorial Hover & Neutral Highlights (pure monochrome) */
+  --color-accent: #111111;
+  --color-accent-hover: #262626;
+  --color-accent-subtle: rgba(17, 17, 17, 0.04);
+  --color-accent-text: #111111;
+  --color-accent-border: rgba(17, 17, 17, 0.22);
+
+  /* Semantic Critical / Error */
+  --color-danger: #b91c1c;
+  --color-danger-subtle: #ffffff;
+  --color-danger-border: rgba(185, 28, 28, 0.45);
+
+  /* Hairline Dividers (no heavy grey boxes) */
+  --color-divider: rgba(17, 17, 17, 0.08);
+  --color-border: rgba(17, 17, 17, 0.12);
+  --color-border-strong: rgba(17, 17, 17, 0.28);
+
+  /* Focus Ring */
+  --color-focus-ring: #111111;
+  --color-focus-halo: rgba(17, 17, 17, 0.14);
+
+  /* Typography */
+  --font-heading: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --weight-hero: 700;
+  --weight-page: 700;
+  --weight-section: 600;
+  --weight-card: 600;
+  --weight-body: 400;
+  --weight-label: 500;
+  --weight-button: 600;
+
+  /* Shape (clean architectural radii, no excessive pills) */
+  --radius-badge: 4px;
+  --radius-input: 8px;
+  --radius-button: 8px;
+  --radius-card: 10px;
+
+  /* Spacing Scale */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+
+  /* No decorative shadows */
+  --shadow-subtle: none;
+  --shadow-card: none;
+  --shadow-overlay: 0 8px 24px rgba(17, 17, 17, 0.12);
+
+  /* Motion Timing */
+  --duration-button: 120ms;
+  --duration-input: 140ms;
+  --duration-dropdown: 175ms;
+  --duration-tabs: 200ms;
+  --duration-modal: 210ms;
+  --duration-toast: 200ms;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Interactive target sizing */
+  --control-height: 42px;
+  --control-height-mobile: 48px;
+
+  /* Compatibility aliases for existing App.css rules */
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --border: var(--color-border);
+  --text: var(--color-text-primary);
+  --muted: var(--color-text-secondary);
+  --primary: var(--color-action-primary);
+  --primary-hover: var(--color-action-primary-hover);
+  --danger: var(--color-danger);
+  --success-bg: var(--color-surface);
+  --success-border: var(--color-action-primary);
+  --error-bg: var(--color-surface);
+  --error-border: var(--color-danger-border);
+  --warn-bg: var(--color-surface);
+  --warn-border: var(--color-border-strong);
+  --info-bg: var(--color-surface);
+  --info-border: var(--color-border-strong);
+}

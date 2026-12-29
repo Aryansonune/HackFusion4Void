@@ -1,0 +1,821 @@
+/* HackFusion 4.0 — Phase 4.15.1 Reusable UI Component Styles */
+
+/* 1. Button */
+.hf-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: var(--control-height);
+  padding: 0.55rem 1.05rem;
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+  font-weight: var(--weight-button);
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  text-decoration: none;
+  transition:
+    background-color var(--duration-button) var(--ease-standard),
+    border-color var(--duration-button) var(--ease-standard),
+    color var(--duration-button) var(--ease-standard),
+    box-shadow var(--duration-button) var(--ease-standard);
+}
+
+.hf-btn:disabled,
+.hf-btn[aria-busy='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.hf-btn--primary {
+  background: var(--color-action-primary);
+  color: var(--color-action-primary-text);
+  border-color: var(--color-action-primary);
+}
+
+.hf-btn--primary:hover:not(:disabled) {
+  background: var(--color-action-primary-hover);
+  border-color: var(--color-action-primary-hover);
+}
+
+.hf-btn--secondary {
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  border-color: var(--color-border-strong);
+}
+
+.hf-btn--secondary:hover:not(:disabled) {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-action-primary);
+}
+
+.hf-btn--outline {
+  background: transparent;
+  color: var(--color-text-primary);
+  border-color: var(--color-border-strong);
+}
+
+.hf-btn--outline:hover:not(:disabled) {
+  border-color: var(--color-action-primary);
+}
+
+.hf-btn--text {
+  background: transparent;
+  color: var(--color-text-primary);
+  border-color: transparent;
+  padding-inline: 0.6rem;
+}
+
+.hf-btn--text:hover:not(:disabled) {
+  background: var(--color-accent-subtle);
+}
+
+.hf-btn--danger {
+  background: var(--color-danger);
+  color: #ffffff;
+  border-color: var(--color-danger);
+}
+
+.hf-btn--danger:hover:not(:disabled) {
+  background: #991b1b;
+  border-color: #991b1b;
+}
+
+.hf-btn--sm {
+  min-height: 36px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.82rem;
+}
+
+.hf-btn--full {
+  width: 100%;
+}
+
+.hf-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  animation: hf-spin 650ms linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes hf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 2. Input & Textarea */
+.hf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+}
+
+.hf-label {
+  font-size: 0.86rem;
+  font-weight: var(--weight-label);
+  color: var(--color-text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.hf-required-mark {
+  color: var(--color-accent-hover);
+  font-weight: 600;
+}
+
+.hf-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.hf-input-icon-left {
+  position: absolute;
+  left: 0.75rem;
+  color: var(--color-text-secondary);
+  display: inline-flex;
+  pointer-events: none;
+}
+
+.hf-input,
+.hf-select,
+.hf-textarea {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 0.94rem;
+  line-height: 1.45;
+  transition:
+    border-color var(--duration-input) var(--ease-standard),
+    box-shadow var(--duration-input) var(--ease-standard);
+}
+
+.hf-input--with-left-icon {
+  padding-left: 2.3rem;
+}
+
+.hf-input--with-right-action {
+  padding-right: 2.75rem;
+}
+
+.hf-input::placeholder,
+.hf-textarea::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 0.75;
+}
+
+.hf-input:focus,
+.hf-select:focus,
+.hf-textarea:focus {
+  outline: none;
+  border-color: var(--color-focus-ring);
+  box-shadow: 0 0 0 3px var(--color-focus-halo);
+}
+
+.hf-input[aria-invalid='true'],
+.hf-select[aria-invalid='true'],
+.hf-textarea[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+
+.hf-input[aria-invalid='true']:focus,
+.hf-select[aria-invalid='true']:focus,
+.hf-textarea[aria-invalid='true']:focus {
+  box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.2);
+}
+
+.hf-input:disabled,
+.hf-select:disabled,
+.hf-textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.hf-input-action-btn {
+  position: absolute;
+  right: 0.35rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: color var(--duration-button) var(--ease-standard),
+    background-color var(--duration-button) var(--ease-standard);
+}
+
+.hf-input-action-btn:hover {
+  color: var(--color-text-primary);
+  background: var(--color-accent-subtle);
+}
+
+.hf-helper-text {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.hf-error-text {
+  font-size: 0.82rem;
+  color: var(--color-danger);
+  font-weight: 500;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+/* 3. Select / Dropdown */
+.hf-select-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.hf-select {
+  appearance: none;
+  padding-right: 2.3rem;
+  cursor: pointer;
+}
+
+.hf-select-chevron {
+  position: absolute;
+  right: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  display: inline-flex;
+}
+
+/* Custom Dropdown Menu */
+.hf-dropdown {
+  position: relative;
+  display: inline-block;
+}
+
+.hf-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 200px;
+  z-index: 60;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-input);
+  box-shadow: var(--shadow-overlay);
+  padding: 0.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.hf-dropdown-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  transition: background-color var(--duration-dropdown) var(--ease-standard);
+}
+
+.hf-dropdown-item:hover:not(:disabled),
+.hf-dropdown-item[aria-selected='true'] {
+  background: var(--color-accent-subtle);
+}
+
+.hf-dropdown-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 4. Status Indicator (Never color alone: always icon + label, zero green) */
+.hf-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.58rem;
+  border-radius: var(--radius-badge);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.hf-status--pending {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent-border);
+  color: var(--color-accent-text);
+}
+
+.hf-status--pending svg {
+  color: var(--color-accent-hover);
+}
+
+.hf-status--in_progress {
+  background: var(--color-surface);
+  border-color: var(--color-action-primary);
+  color: var(--color-text-primary);
+}
+
+.hf-status--resolved {
+  background: var(--color-surface);
+  border-color: var(--color-action-primary);
+  color: var(--color-text-primary);
+}
+
+.hf-status--rejected {
+  background: var(--color-danger-subtle);
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
+}
+
+.hf-status--neutral {
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+/* 5. Notification / Toast */
+.hf-toast-region {
+  position: fixed;
+  bottom: 1.25rem;
+  right: 1.25rem;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  max-width: min(380px, calc(100vw - 2rem));
+  pointer-events: none;
+}
+
+.hf-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: var(--shadow-overlay);
+  color: var(--color-text-primary);
+}
+
+.hf-toast--pending {
+  border-left: 3px solid var(--color-accent);
+}
+
+.hf-toast--error {
+  border-left: 3px solid var(--color-danger);
+  background: var(--color-danger-subtle);
+  border-color: var(--color-danger-border);
+}
+
+.hf-toast--success {
+  border-left: 3px solid var(--color-action-primary);
+}
+
+.hf-toast-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.hf-toast-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.hf-toast-desc {
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  margin: 0.2rem 0 0;
+}
+
+.hf-toast-close {
+  background: transparent;
+  border: none;
+  padding: 0.2rem;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  border-radius: 6px;
+  display: inline-flex;
+}
+
+.hf-toast-close:hover {
+  color: var(--color-text-primary);
+  background: var(--color-accent-subtle);
+}
+
+/* 6. Modal / Dialog */
+.hf-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(17, 17, 17, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.hf-modal {
+  width: 100%;
+  max-width: 500px;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-overlay);
+  padding: 1.4rem;
+}
+
+.hf-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.hf-modal-title {
+  margin: 0;
+  font-size: 1.12rem;
+  font-weight: var(--weight-card);
+}
+
+.hf-modal-body {
+  color: var(--color-text-secondary);
+  font-size: 0.92rem;
+}
+
+.hf-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1.25rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--color-divider);
+}
+
+/* 7. Loading Skeleton (restrained opacity pulse, no excessive shimmer) */
+.hf-skeleton {
+  display: block;
+  background: rgba(17, 17, 17, 0.06);
+  border-radius: 6px;
+  animation: hf-skeleton-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes hf-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+/* 8. Empty & Error States */
+.hf-state-box {
+  padding: 1.75rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.hf-state-box--error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-subtle);
+}
+
+.hf-state-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+}
+
+.hf-state-box--error .hf-state-icon {
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
+}
+
+.hf-state-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: var(--weight-card);
+}
+
+.hf-state-desc {
+  margin: 0;
+  max-width: 46ch;
+  font-size: 0.88rem;
+  color: var(--color-text-secondary);
+}
+
+/* 9. Tooltip */
+.hf-tooltip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.hf-tooltip-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding: 0;
+}
+
+.hf-tooltip-trigger:hover,
+.hf-tooltip-trigger:focus-visible {
+  color: var(--color-text-primary);
+  background: var(--color-accent-subtle);
+}
+
+.hf-tooltip-content {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 70;
+  width: max-content;
+  max-width: 240px;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  background: var(--color-action-primary);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.4;
+  box-shadow: var(--shadow-overlay);
+  pointer-events: none;
+}
+
+/* 10. Tabs */
+.hf-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+}
+
+.hf-tab {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 40px;
+  padding: 0.45rem 0.85rem;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-label);
+  font-size: 0.88rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  transition: color var(--duration-tabs) var(--ease-standard);
+}
+
+.hf-tab:hover:not(:disabled):not([aria-selected='true']) {
+  color: var(--color-text-primary);
+}
+
+.hf-tab[aria-selected='true'],
+.hf-tab[aria-selected='true']:hover {
+  color: var(--color-action-primary-text);
+  font-weight: var(--weight-button);
+}
+
+.hf-tab-indicator {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: var(--color-action-primary);
+  z-index: 0;
+}
+
+.hf-tab-label {
+  position: relative;
+  z-index: 1;
+}
+
+/* 11. Collapsible & File Upload & Card */
+.hf-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-subtle);
+}
+
+.hf-card--interactive {
+  transition:
+    transform var(--duration-input) var(--ease-standard),
+    box-shadow var(--duration-input) var(--ease-standard),
+    border-color var(--duration-input) var(--ease-standard);
+}
+
+.hf-card--interactive:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.hf-collapsible {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-input);
+  background: var(--color-surface);
+}
+
+.hf-collapsible-trigger {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 0.65rem 0.9rem;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-weight: var(--weight-label);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.hf-collapsible-panel {
+  padding: 0 0.9rem 0.85rem;
+  border-top: 1px solid var(--color-divider);
+  color: var(--color-text-secondary);
+  font-size: 0.9rem;
+}
+
+.hf-upload-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 1.15rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-input);
+  background: var(--color-surface);
+  cursor: pointer;
+  text-align: center;
+  transition:
+    border-color var(--duration-input) var(--ease-standard),
+    background-color var(--duration-input) var(--ease-standard);
+}
+
+.hf-upload-drop:hover {
+  border-color: var(--color-action-primary);
+  background: var(--color-accent-subtle);
+}
+
+.hf-upload-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-input);
+  background: var(--color-surface);
+  font-size: 0.85rem;
+}
+
+/* Future 3D Landing Hero Boundary */
+.hf-hero-boundary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: var(--space-6);
+  align-items: center;
+  padding: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.hf-hero-canvas-slot {
+  position: relative;
+  min-height: 240px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-input);
+  background: var(--color-surface);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+}
+
+.hf-hero-grid-fallback {
+  height: 150px;
+  border-radius: 8px;
+  border: 1px solid var(--color-divider);
+  background:
+    linear-gradient(90deg, rgba(17, 17, 17, 0.05) 1px, transparent 1px) 0 0 / 28px 28px,
+    linear-gradient(rgba(17, 17, 17, 0.05) 1px, transparent 1px) 0 0 / 28px 28px,
+    var(--color-surface);
+  position: relative;
+}
+
+.hf-hero-node {
+  position: absolute;
+  padding: 0.25rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--color-action-primary);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.hf-hero-node--accent {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
+@media (max-width: 768px) {
+  :root {
+    --control-height: var(--control-height-mobile);
+  }
+
+  .hf-btn,
+  .hf-input,
+  .hf-select,
+  .hf-tab,
+  .hf-collapsible-trigger {
+    min-height: var(--control-height-mobile);
+  }
+
+  .hf-hero-boundary {
+    grid-template-columns: 1fr;
+    padding: var(--space-4);
+  }
+
+  .hf-toast-region {
+    left: 1rem;
+    right: 1rem;
+    bottom: 1rem;
+    max-width: none;
+  }
+}
