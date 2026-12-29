@@ -286,8 +286,9 @@ describe('Phase 4.2 Citizen Conversational Intake UI', () => {
     })
 
     vi.stubGlobal('fetch', fetchMock)
+    window.history.replaceState(null, '', '/login')
     try {
-      render(<App />)
+      const { unmount } = render(<App />)
 
       fireEvent.change(screen.getByLabelText(/Email Address/i), {
         target: { value: 'citizen@example.org' },
@@ -296,6 +297,17 @@ describe('Phase 4.2 Citizen Conversational Intake UI', () => {
         target: { value: 'StrongPass!123' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
+
+      await screen.findByText(/Citizen Grievance Portal/i)
+      unmount()
+
+      render(
+        <IntakeWorkspace
+          token="tok-citizen"
+          userEmail="citizen@example.org"
+          onSignOut={() => undefined}
+        />,
+      )
 
       await screen.findByText(/Citizen Grievance Conversational Intake/i)
 

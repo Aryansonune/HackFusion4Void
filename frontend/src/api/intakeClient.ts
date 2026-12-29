@@ -1,6 +1,9 @@
+import { fetchWithAuthRefresh, refreshAccessToken } from './authSession.ts'
 import type {
   AuthTokenResponse,
   CategoryOption,
+  CitizenGrievanceDetail,
+  CitizenHistoryListResponse,
   IntakeConfirmSubmitResponse,
   IntakeDraft,
   IntakeDraftPatchPayload,
@@ -55,18 +58,19 @@ async function jsonRequest<T>(
   const headers: Record<string, string> = {
     ...(options.headers ?? {}),
   }
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`
-  }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json'
   }
 
-  const resp = await fetch(url, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  })
+  const resp = await fetchWithAuthRefresh(
+    url,
+    {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    },
+    options.token,
+  )
   if (!resp.ok) {
     throw new ApiClientError(await parseErrorDetail(resp), resp.status)
   }
@@ -89,6 +93,44 @@ export async function registerCitizen(
     method: 'POST',
     body: { email, full_name: fullName, password },
   })
+}
+
+export async function restoreSession(): Promise<AuthTokenResponse | null> {
+  try {
+    const resp = await fetch('/api/v1/auth/me', {
+      method: 'GET',
+      credentials: 'include',
+    })
+    if (resp.status === 401) {
+      return await refreshAccessToken()
+    }
+    if (!resp.ok) {
+      return null
+    }
+    const user = (await resp.json()) as AuthTokenResponse['user']
+    if (!user?.user_id || !user?.role) {
+      return null
+    }
+    return {
+      access_token: '',
+      token_type: 'bearer',
+      expires_in: 0,
+      user,
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  try {
+    await fetch('/api/v1/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    })
+  } catch {
+    // Best-effort server logout; always clear client session state
+  }
 }
 
 export async function fetchCategories(token: string): Promise<CategoryOption[]> {
@@ -156,13 +198,14 @@ export async function uploadVoiceIntake(
     ? `/api/v1/intake/drafts/${encodeURIComponent(options.draftId)}/voice`
     : '/api/v1/intake/drafts/voice'
 
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
+  const resp = await fetchWithAuthRefresh(
+    endpoint,
+    {
+      method: 'POST',
+      body: form,
     },
-    body: form,
-  })
+    token,
+  )
   if (!resp.ok) {
     throw new ApiClientError(await parseErrorDetail(resp), resp.status)
   }
@@ -215,6 +258,26 @@ export async function fetchCitizenGrievanceCommunications(
 ): Promise<CitizenCommunicationListResponse> {
   return jsonRequest<CitizenCommunicationListResponse>(
     `/api/v1/citizen/grievances/${encodeURIComponent(grievanceId)}/communications`,
+    { token },
+  )
+}
+
+export async function fetchCitizenGrievanceDetail(
+  token: string,
+  grievanceId: string,
+): Promise<CitizenGrievanceDetail> {
+  return jsonRequest<CitizenGrievanceDetail>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}`,
+    { token },
+  )
+}
+
+export async function fetchCitizenGrievanceHistory(
+  token: string,
+  grievanceId: string,
+): Promise<CitizenHistoryListResponse> {
+  return jsonRequest<CitizenHistoryListResponse>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/history`,
     { token },
   )
 }

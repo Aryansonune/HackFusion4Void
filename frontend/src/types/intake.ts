@@ -149,3 +149,45 @@ export interface IntakeDraftPatchPayload {
   location_district?: string | null
   location_state?: string | null
 }
+
+export interface CitizenGrievanceDetail {
+  grievance_id: string
+  category_id: string
+  department_id: string
+  policy_category: string
+  policy_subcategory: string
+  policy_department_name: string
+  policy_sla_days: number
+  policy_requires_human_review: boolean
+  title: string
+  complaint_text: string
+  input_language: string
+  broad_location_taluka: string
+  broad_location_locality: string
+  status: string
+  priority: string
+  sla_due_at: string
+  created_at: string
+  updated_at: string
+  reopened_count: number
+  resolution_summary: string | null
+  resolved_at: string | null
+}
+
+export interface CitizenHistoryEntry {
+  history_id: string
+  from_status: string | null
+  to_status: string
+  actor_role: string
+  citizen_summary: string
+  outcome_summary: string | null
+  outcome_actor: string | null
+  outcome_at: string | null
+  created_at: string
+}
+
+export interface CitizenHistoryListResponse {
+  grievance_id: string
+  items: CitizenHistoryEntry[]
+  total: number
+}
