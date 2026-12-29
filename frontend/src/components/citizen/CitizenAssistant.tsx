@@ -6,10 +6,22 @@ import {
   confirmIntakeDraft,
   createTextIntakeDraft,
   fetchCategories,
+  fetchIntakeDraft,
   patchIntakeDraft,
   uploadCitizenEvidence,
   uploadVoiceIntake,
 } from '../../api/intakeClient.ts'
+import {
+  classifySubmissionError,
+  clearLocalDraft,
+  isLikelyNetworkError,
+  listPendingSubmissions,
+  loadLocalDraft,
+  putPendingSubmission,
+  removePendingSubmission,
+  saveLocalDraft,
+  type PendingSubmissionItem,
+} from '../../lib/offlineOutbox.ts'
 import type { CitizenUiLang } from '../../i18n/citizenStrings.ts'
 import type {
   CategoryOption,
@@ -210,6 +222,13 @@ const ADDRESS_FIELDS: {
 const words = (s: string) =>
   new Set(s.toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length > 3))
 
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `cz-${crypto.randomUUID()}`
+  }
+  return `cz-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
 type Step = 1 | 2 | 3
 
 interface Props {
@@ -271,6 +290,13 @@ export function CitizenAssistant({
   const [imageAnalysis, setImageAnalysis] = useState<IntakeImageAnalysisResponse | null>(null)
   const [analyzingImages, setAnalyzingImages] = useState(false)
   const [imageError, setImageError] = useState<string | null>(null)
+  const [isOnline, setIsOnline] = useState<boolean>(
+    () => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true),
+  )
+  const [pendingOutbox, setPendingOutbox] = useState<PendingSubmissionItem[]>([])
+  const [retryingKey, setRetryingKey] = useState<string | null>(null)
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => makeIdempotencyKey())
+  const [savedDraftId, setSavedDraftId] = useState<string | null>(null)
 
   const recorder = useRef<MediaRecorder | null>(null)
   const cancelled = useRef(false)
@@ -283,6 +309,8 @@ export function CitizenAssistant({
   const topRef = useRef<HTMLDivElement>(null)
   const detailsRef = useRef<HTMLElement>(null)
   const fieldRefs = useRef<Record<string, HTMLElement | null>>({})
+  const retryingRef = useRef(false)
+  const submitInFlightRef = useRef(false)
 
   const set = (patch: Partial<typeof EMPTY>) => setForm((f) => ({ ...f, ...patch }))
   const setAddr = (field: keyof typeof EMPTY.addr, value: string) => {
@@ -315,6 +343,39 @@ export function CitizenAssistant({
       .catch(() => setCats(DEFAULT_CATEGORIES))
   }, [token])
 
+  // Hydrate pending offline submissions & original server draft snapshot from IndexedDB on mount
+  useEffect(() => {
+    let active = true
+    Promise.all([loadLocalDraft(userEmail), listPendingSubmissions(userEmail)])
+      .then(async ([localSnap, outbox]) => {
+        if (!active) return
+        setPendingOutbox(outbox.filter((item) => item.status !== 'SYNCED'))
+        if (localSnap) {
+          if (localSnap.idempotencyKey) {
+            setIdempotencyKey(localSnap.idempotencyKey)
+          }
+          if (localSnap.draftId) {
+            setSavedDraftId(localSnap.draftId)
+            try {
+              const serverDraft = await fetchIntakeDraft(token, localSnap.draftId)
+              if (!active) return
+              if (serverDraft.status !== 'CONFIRMED_SUBMITTED' && serverDraft.status !== 'ABANDONED') {
+                setDraft(serverDraft)
+                draftJob.current = Promise.resolve(serverDraft)
+                setSuggested(serverDraft.candidate_category_id ?? '')
+              }
+            } catch {
+              // Keep savedDraftId locally while offline so we do not create duplicate server drafts
+            }
+          }
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [token, userEmail])
+
   useEffect(() => {
     if (!form.text) return
     const id = setTimeout(() => {
@@ -324,6 +385,22 @@ export function CitizenAssistant({
       } catch {
         setSaved('')
       }
+      void saveLocalDraft({
+        userKey: userEmail,
+        draftId: draft?.draft_id ?? savedDraftId ?? null,
+        messageInput: form.text,
+        categoryId: form.category,
+        title: form.title,
+        description: form.text,
+        transcript: '',
+        confirmedLanguage: lang,
+        taluka: form.taluka,
+        locality: form.locality,
+        district: form.addr.district,
+        stateName: form.addr.state,
+        idempotencyKey,
+        savedAt: new Date().toISOString(),
+      })
     }, 600)
     const warn = (e: BeforeUnloadEvent) => e.preventDefault()
     window.addEventListener('beforeunload', warn)
@@ -331,7 +408,82 @@ export function CitizenAssistant({
       clearTimeout(id)
       window.removeEventListener('beforeunload', warn)
     }
-  }, [form, key])
+  }, [form, key, userEmail, draft, savedDraftId, lang, idempotencyKey])
+
+  async function retryPendingItem(item: PendingSubmissionItem) {
+    if (retryingRef.current) return
+    retryingRef.current = true
+    setRetryingKey(item.idempotencyKey)
+    setMsg('')
+    try {
+      await putPendingSubmission({
+        ...item,
+        status: 'SYNCING',
+        attempts: item.attempts + 1,
+        updatedAt: new Date().toISOString(),
+      })
+      const res = await confirmIntakeDraft(token, item.draftId, item.idempotencyKey)
+      await removePendingSubmission(item.idempotencyKey)
+      await clearLocalDraft(userEmail)
+      try {
+        localStorage.removeItem(key)
+      } catch {
+        /* ignore */
+      }
+      setPendingOutbox((prev) => prev.filter((p) => p.idempotencyKey !== item.idempotencyKey))
+      setMsg(
+        res.is_idempotent_replay
+          ? `Already received! Returning existing grievance ${res.grievance.grievance_id} (no duplicate created).`
+          : `Pending submission synced! Grievance ID: ${res.grievance.grievance_id}.`,
+      )
+      onSubmitted(res.grievance)
+    } catch (err) {
+      const classified = classifySubmissionError(err)
+      const updatedItem: PendingSubmissionItem = {
+        ...item,
+        status: classified.status,
+        attempts: item.attempts + 1,
+        lastError: classified.message,
+        updatedAt: new Date().toISOString(),
+      }
+      await putPendingSubmission(updatedItem)
+      setPendingOutbox((prev) =>
+        prev.map((p) => (p.idempotencyKey === item.idempotencyKey ? updatedItem : p)),
+      )
+      setMsg(classified.message)
+    } finally {
+      retryingRef.current = false
+      setRetryingKey(null)
+    }
+  }
+
+  // Track online/offline status & auto-retry only retryable pending submissions on reconnect
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true)
+      setMsg('Back online! Checking pending submissions…')
+      void listPendingSubmissions(userEmail).then((items) => {
+        const retryable = items.filter(
+          (i) => i.status === 'PENDING_SYNC' || i.status === 'RETRYABLE_ERROR',
+        )
+        setPendingOutbox(items.filter((i) => i.status !== 'SYNCED'))
+        if (retryable.length > 0 && !retryingRef.current) {
+          void retryPendingItem(retryable[0])
+        }
+      })
+    }
+    const onOffline = () => {
+      setIsOnline(false)
+      setMsg('You are offline. Drafts and pending submissions stay safely saved on this device.')
+    }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userEmail, token])
 
   useEffect(() => () => {
     recorder.current?.stream.getTracks().forEach((s) => s.stop())
@@ -659,8 +811,10 @@ export function CitizenAssistant({
     agreed
 
   async function submit() {
-    if (busy || !ready) return
+    if (busy || !ready || submitInFlightRef.current) return
+    submitInFlightRef.current = true
     setBusy(true)
+    let confirmKey = idempotencyKey
     try {
       const current =
         draft ??
@@ -674,6 +828,7 @@ export function CitizenAssistant({
             ),
           ),
         ]))
+      setSavedDraftId(current.draft_id)
       // Fallback ids ('road', 'water'...) are not server ids: match the real one by name.
       let categoryId: string | undefined
       if (cat) {
@@ -690,22 +845,72 @@ export function CitizenAssistant({
         broad_location_taluka: form.taluka.trim(),
         broad_location_locality: form.locality.trim(),
       })
-      const res = await confirmIntakeDraft(token, patched.draft_id, `cz-chat-${patched.draft_id}`)
-      if (evidenceFiles.length > 0) {
-        await uploadCitizenEvidence(token, res.grievance.grievance_id, evidenceFiles).catch(
-          () => undefined,
-        )
+
+      confirmKey = idempotencyKey || `cz-chat-${patched.draft_id}`
+      const nowIso = new Date().toISOString()
+      const queued: PendingSubmissionItem = {
+        idempotencyKey: confirmKey,
+        userKey: userEmail,
+        draftId: patched.draft_id,
+        title: form.title.trim() || 'Pending citizen grievance',
+        categoryId: categoryId ?? '',
+        taluka: form.taluka.trim(),
+        locality: form.locality.trim(),
+        status: 'SYNCING',
+        attempts: 1,
+        lastError: null,
+        serverGrievanceId: null,
+        isIdempotentReplay: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       }
+      // Persist outbox item BEFORE network confirm so disconnects/reloads retain exact key
+      await putPendingSubmission(queued)
+      setPendingOutbox((prev) => [queued, ...prev.filter((p) => p.idempotencyKey !== confirmKey)])
+
       try {
-        localStorage.removeItem(key)
-      } catch {
-        /* ignore */
+        const res = await confirmIntakeDraft(token, patched.draft_id, confirmKey)
+        await removePendingSubmission(confirmKey)
+        await clearLocalDraft(userEmail)
+        setPendingOutbox((prev) => prev.filter((p) => p.idempotencyKey !== confirmKey))
+        if (evidenceFiles.length > 0) {
+          await uploadCitizenEvidence(token, res.grievance.grievance_id, evidenceFiles).catch(
+            () => undefined,
+          )
+        }
+        try {
+          localStorage.removeItem(key)
+        } catch {
+          /* ignore */
+        }
+        if (res.is_idempotent_replay) {
+          setMsg(
+            `Already received! Returning existing grievance ${res.grievance.grievance_id} (no duplicate created).`,
+          )
+        }
+        onSubmitted(res.grievance)
+      } catch (confirmErr) {
+        const classified = classifySubmissionError(confirmErr)
+        const updated: PendingSubmissionItem = {
+          ...queued,
+          status: classified.status,
+          lastError: classified.message,
+          updatedAt: new Date().toISOString(),
+        }
+        await putPendingSubmission(updated)
+        setPendingOutbox((prev) => [updated, ...prev.filter((p) => p.idempotencyKey !== confirmKey)])
+        setMsg(classified.message)
       }
-      onSubmitted(res.grievance)
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'Submission failed. Your draft is safe.')
+      if (isLikelyNetworkError(err)) {
+        setMsg('You appear to be offline. Your draft is safely saved on this device — reconnect and try Submit again.')
+      } else {
+        setMsg(err instanceof Error ? err.message : 'Submission failed. Your draft is safe.')
+      }
+    } finally {
+      submitInFlightRef.current = false
+      setBusy(false)
     }
-    setBusy(false)
   }
 
   return (
@@ -751,6 +956,62 @@ export function CitizenAssistant({
       <h1>
         {t.hi}, {userName}?
       </h1>
+
+      {!isOnline && (
+        <p className="ai-danger" role="alert">
+          Offline mode — drafts are auto-saved on this device and submissions stay pending until you reconnect.
+        </p>
+      )}
+
+      {pendingOutbox.length > 0 && (
+        <div
+          role="status"
+          aria-label="Pending offline submissions"
+          style={{
+            marginBottom: '1rem',
+            padding: '0.85rem 1rem',
+            borderRadius: 12,
+            border: '1px solid #cbd5e1',
+            background: '#f8fafc',
+            display: 'grid',
+            gap: 8,
+            textAlign: 'left',
+          }}
+        >
+          <strong style={{ color: '#0f2942' }}>
+            Pending Offline Submissions ({pendingOutbox.length}) — Zero duplicates guaranteed on retry:
+          </strong>
+          {pendingOutbox.map((item) => (
+            <div
+              key={item.idempotencyKey}
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 13,
+              }}
+            >
+              <div>
+                <strong>{item.title}</strong> · Key: <code>{item.idempotencyKey.slice(0, 14)}…</code> · Status:{' '}
+                <strong>{item.status}</strong> (attempts: {item.attempts})
+                {item.lastError && (
+                  <div style={{ fontSize: 12, color: '#991b1b', marginTop: 2 }}>{item.lastError}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="db-tab"
+                disabled={retryingKey === item.idempotencyKey}
+                onClick={() => void retryPendingItem(item)}
+              >
+                {retryingKey === item.idempotencyKey ? 'Retrying…' : 'Retry Now'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {danger && (
         <p className="ai-danger" role="alert">
@@ -1443,6 +1704,12 @@ export function CitizenAssistant({
             />
             I confirm these details are accurate and do not include sensitive personal documents.
           </label>
+
+          {msg && (
+            <p className="ai-note" role="alert" style={{ marginBottom: '0.75rem' }}>
+              {msg} {saved && `Draft saved at ${saved}.`}
+            </p>
+          )}
 
           {/* Final Confirm & Submit Button */}
           <div className="ai-step-footer">
