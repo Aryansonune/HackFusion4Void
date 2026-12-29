@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useTranslation } from 'react-i18next'
+import '../i18n/index.ts'
 import {
   ApiClientError,
   appendTextIntakeTurn,
@@ -45,6 +47,7 @@ function makeIdempotencyKey(): string {
 }
 
 export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspaceProps) {
+  const { t } = useTranslation(['grievance', 'common'])
   const [languages, setLanguages] = useState<LanguageCapabilityItem[]>(DEFAULT_LANGUAGES)
   const [categories, setCategories] = useState<CategoryOption[]>([])
   const [preferredLanguage, setPreferredLanguage] = useState<string>('')
@@ -391,7 +394,7 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
     <div className="workspace">
       <header className="topbar">
         <div>
-          <h1>Citizen Grievance Conversational Intake</h1>
+          <h1>{t('grievance:conversationalTitle')}</h1>
           <p className="muted">
             Signed in as <strong>{userEmail}</strong> — Text & Voice intake in 10 languages with review before submission
           </p>
@@ -517,7 +520,7 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
 
           {draft && draft.turns.length > 0 && (
             <div className="conversation-thread" aria-label="Conversation history">
-              <h3>Conversation Turns ({draft.turns.length})</h3>
+              <h3>{t('grievance:conversationTurns', { count: draft.turns.length })}</h3>
               <ul className="turn-list">
                 {draft.turns.map((turn) => (
                   <li
@@ -541,7 +544,7 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
         </section>
 
         <section className="card" aria-labelledby="review-heading">
-          <h2 id="review-heading">2. Review, Edit & Confirm Grievance Draft</h2>
+          <h2 id="review-heading">{t('grievance:reviewEditHeading')}</h2>
 
           {!draft ? (
             <p className="muted">
@@ -752,7 +755,7 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
 
               {receipt && (
                 <div className="receipt-card" role="region" aria-label="Submitted grievance confirmation">
-                  <h3>Submitted Grievance Receipt</h3>
+                  <h3>{t('grievance:submittedReceiptHeading')}</h3>
                   <dl>
                     <dt>Grievance ID</dt>
                     <dd>{receipt.grievance.grievance_id}</dd>

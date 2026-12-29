@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import '../i18n/index.ts'
 import {
   fetchEvaluationReport,
   fetchEvaluationRuns,
@@ -29,6 +31,7 @@ export function EvaluationObservabilityTab({
   token,
   role,
 }: EvaluationObservabilityTabProps) {
+  const { t } = useTranslation(['ai', 'common'])
   const [runs, setRuns] = useState<EvaluationRunSummary[]>([])
   const [selectedReport, setSelectedReport] = useState<EvaluationRunReport | null>(null)
   const [obsSummary, setObsSummary] = useState<ObservabilitySummaryResponse | null>(null)
@@ -329,7 +332,7 @@ export function EvaluationObservabilityTab({
                 </div>
               )}
 
-              <h4 style={{ marginBottom: '0.5rem' }}>Per-Case Results</h4>
+              <h4 style={{ marginBottom: '0.5rem' }}>{t('ai:evalPerCase')}</h4>
               <div style={{ overflowX: 'auto' }}>
                 <table className="table" style={{ width: '100%', fontSize: '0.85rem' }}>
                   <thead>
@@ -379,7 +382,7 @@ export function EvaluationObservabilityTab({
 
           {runs.length > 0 && (
             <div style={{ marginBottom: '1.25rem' }}>
-              <h4 style={{ marginBottom: '0.5rem' }}>Run History</h4>
+              <h4 style={{ marginBottom: '0.5rem' }}>{t('ai:evalRunHistory')}</h4>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 {runs.map((r) => (
                   <button
@@ -401,7 +404,7 @@ export function EvaluationObservabilityTab({
 
           {obsSummary && obsSummary.recent_stage_events.length > 0 && (
             <div>
-              <h4 style={{ marginBottom: '0.5rem' }}>Recent AI Stage Telemetry</h4>
+              <h4 style={{ marginBottom: '0.5rem' }}>{t('ai:evalStageTelemetry')}</h4>
               <div style={{ overflowX: 'auto' }}>
                 <table className="table" style={{ width: '100%', fontSize: '0.85rem' }}>
                   <thead>

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import '../i18n/index.ts'
 import { ApiClientError } from '../api/intakeClient.ts'
 import {
   editCommunicationDraft,
@@ -78,6 +80,7 @@ export function CommunicationPanel({
   caseSummary,
   onClose,
 }: CommunicationPanelProps) {
+  const { t } = useTranslation(['ai', 'common'])
   const [items, setItems] = useState<OfficerCommunication[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -318,7 +321,7 @@ export function CommunicationPanel({
           <div className="comm-eyebrow">
             Phase 4.11 Citizen Communication Intelligence · {role}
           </div>
-          <h2 id="comm-panel-heading">Citizen Communication Workspace</h2>
+          <h2 id="comm-panel-heading">{t('ai:commHeading')}</h2>
           <div className="rec-case-meta">
             <span>
               <strong>Grievance:</strong>{' '}
@@ -434,7 +437,7 @@ export function CommunicationPanel({
 
       {!loading && !loadError && items.length === 0 && (
         <div className="rec-empty-state">
-          <h3>No Citizen Communications Yet</h3>
+          <h3>{t('ai:noCommsHeading')}</h3>
           <p className="muted">
             Select English, Hindi, or Marathi above and click{' '}
             <strong>Generate Citizen Update</strong> to draft an evidence-grounded
@@ -642,7 +645,7 @@ export function CommunicationPanel({
                 role="dialog"
                 aria-label="Confirm communication review"
               >
-                <h4>Confirm Communication Decision: {pendingDecision}</h4>
+                <h4>{t('ai:commConfirmDecision', { decision: pendingDecision })}</h4>
                 <label className="field">
                   <span>
                     Review Comment{' '}

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import '../i18n/index.ts'
 import { ApiClientError } from '../api/intakeClient.ts'
 import {
   evaluateGrievanceAutomation,
@@ -35,6 +37,7 @@ export function AutomationPanel({
   caseSummary,
   onClose,
 }: AutomationPanelProps) {
+  const { t } = useTranslation(['ai', 'common'])
   const [tasks, setTasks] = useState<AutomationTask[]>([])
   const [proposals, setProposals] = useState<AutomationProposal[]>([])
   const [history, setHistory] = useState<AutomationHistoryResponse | null>(null)
@@ -227,7 +230,7 @@ export function AutomationPanel({
         ) : (
           <div className="rec-content-stack" style={{ display: 'grid', gap: '0.85rem' }}>
             <div className="ops-card" style={{ padding: '0.75rem', minWidth: 0, overflowWrap: 'anywhere' }}>
-              <h4 style={{ marginTop: 0 }}>Deterministic Task Queue ({tasks.length})</h4>
+              <h4 style={{ marginTop: 0 }}>{t('ai:autoTaskQueue', { count: tasks.length })}</h4>
               {tasks.length === 0 ? (
                 <p className="ops-muted">No automation tasks created yet. Click Evaluate Rules.</p>
               ) : (
@@ -243,7 +246,9 @@ export function AutomationPanel({
             </div>
 
             <div className="ops-card" style={{ padding: '0.75rem', minWidth: 0, overflowWrap: 'anywhere' }}>
-              <h4 style={{ marginTop: 0 }}>Approval-Gated Action Proposals ({proposals.length})</h4>
+              <h4 style={{ marginTop: 0 }}>
+                {t('ai:autoProposals', { count: proposals.length })}
+              </h4>
               {proposals.length === 0 ? (
                 <p className="ops-muted">No action proposals recorded yet.</p>
               ) : (
@@ -350,7 +355,9 @@ export function AutomationPanel({
 
             {history && history.events.length > 0 && (
               <div className="ops-card" style={{ padding: '0.75rem', minWidth: 0, overflowWrap: 'anywhere' }}>
-                <h4 style={{ marginTop: 0 }}>Automation History ({history.events.length})</h4>
+                <h4 style={{ marginTop: 0 }}>
+                  {t('ai:autoHistory', { count: history.events.length })}
+                </h4>
                 <ul style={{ margin: 0, paddingLeft: '1.2rem', display: 'grid', gap: '0.25rem' }}>
                   {history.events.map((ev) => (
                     <li key={ev.event_id}>

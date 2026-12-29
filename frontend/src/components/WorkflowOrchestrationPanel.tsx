@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import '../i18n/index.ts'
 import { ApiClientError } from '../api/intakeClient.ts'
 import {
   cancelWorkflowRun,
@@ -61,6 +63,7 @@ export function WorkflowOrchestrationPanel({
   onOpenRecommendation,
   onOpenCommunication,
 }: WorkflowOrchestrationPanelProps) {
+  const { t } = useTranslation(['ai', 'common'])
   const [runs, setRuns] = useState<WorkflowRun[]>([])
   const [activeRun, setActiveRun] = useState<WorkflowRun | null>(null)
   const [history, setHistory] = useState<WorkflowHistoryResponse | null>(null)
@@ -348,7 +351,7 @@ export function WorkflowOrchestrationPanel({
             )}
 
             <div className="ops-card" style={{ padding: '0.75rem', marginBottom: '0.75rem' }}>
-              <h4 style={{ marginTop: 0 }}>Stage Progression</h4>
+              <h4 style={{ marginTop: 0 }}>{t('ai:wfStageProgression')}</h4>
               <ol style={{ margin: 0, paddingLeft: '1.25rem', display: 'grid', gap: '0.25rem' }}>
                 {WORKFLOW_STAGES.map((stage) => {
                   const done = activeRun.completed_stages.includes(stage)
@@ -374,7 +377,7 @@ export function WorkflowOrchestrationPanel({
             </div>
 
             <div className="ops-card" style={{ padding: '0.75rem', marginBottom: '0.75rem' }}>
-              <h4 style={{ marginTop: 0 }}>AI Suggestions vs Verified Evidence vs Human Decisions</h4>
+              <h4 style={{ marginTop: 0 }}>{t('ai:wfSuggestionsVsEvidence')}</h4>
               <ul style={{ margin: 0, paddingLeft: '1.2rem', display: 'grid', gap: '0.35rem' }}>
                 <li>
                   <strong>AI-Generated Suggestion (Triage):</strong>{' '}
@@ -464,7 +467,9 @@ export function WorkflowOrchestrationPanel({
 
             {history && history.events.length > 0 && (
               <div className="ops-card" style={{ padding: '0.75rem' }}>
-                <h4 style={{ marginTop: 0 }}>Safe Execution History ({history.events.length})</h4>
+                <h4 style={{ marginTop: 0 }}>
+                  {t('ai:wfExecutionHistory', { count: history.events.length })}
+                </h4>
                 <ul style={{ margin: 0, paddingLeft: '1.2rem', display: 'grid', gap: '0.25rem' }}>
                   {history.events.map((ev) => (
                     <li key={ev.event_id}>

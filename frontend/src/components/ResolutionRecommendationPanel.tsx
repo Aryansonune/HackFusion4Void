@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import '../i18n/index.ts'
 import { ApiClientError } from '../api/intakeClient.ts'
 import {
   fetchGrievanceRecommendations,
@@ -75,6 +77,7 @@ export function ResolutionRecommendationPanel({
   caseSummary,
   onClose,
 }: ResolutionRecommendationPanelProps) {
+  const { t } = useTranslation(['ai', 'common'])
   const [items, setItems] = useState<ResolutionRecommendation[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -381,7 +384,7 @@ export function ResolutionRecommendationPanel({
       {/* Empty state */}
       {!loading && !loadError && items.length === 0 && (
         <div className="rec-empty-state">
-          <h3>No Resolution Recommendations Yet</h3>
+          <h3>{t('ai:noRecsHeading')}</h3>
           <p className="muted">
             No advisory recommendation has been generated for this grievance. Generate one to
             retrieve department-scoped SOP evidence, identify investigation gaps, and review
@@ -502,7 +505,7 @@ export function ResolutionRecommendationPanel({
           {/* C. Grounded Recommendation Decision Card */}
           <div className="rec-decision-card">
             <div className="rec-section-header">
-              <h3>Grounded Advisory Recommendation</h3>
+              <h3>{t('ai:groundedRecHeading')}</h3>
               {caseSummary.department_id && (
                 <span className="badge">
                   Responsible Dept:{' '}
@@ -584,7 +587,7 @@ export function ResolutionRecommendationPanel({
           {/* B. Investigation Assessment (Strict separation of Facts, Claims, Assumptions, Gaps) */}
           <div className="rec-assessment-grid" aria-label="Investigation assessment">
             <div className="rec-assess-card facts">
-              <h4>Verified Context Facts</h4>
+              <h4>{t('ai:verifiedFactsHeading')}</h4>
               {activeRec.facts.length === 0 ? (
                 <p className="small muted">No verified facts extracted.</p>
               ) : (
@@ -597,7 +600,7 @@ export function ResolutionRecommendationPanel({
             </div>
 
             <div className="rec-assess-card claims">
-              <h4>Citizen-Reported Claims (Unverified)</h4>
+              <h4>{t('ai:claimsHeading')}</h4>
               {activeRec.claims.length === 0 ? (
                 <p className="small muted">No citizen-reported claims listed.</p>
               ) : (
@@ -610,7 +613,7 @@ export function ResolutionRecommendationPanel({
             </div>
 
             <div className="rec-assess-card assumptions">
-              <h4>Assumptions &amp; Unverified Info</h4>
+              <h4>{t('ai:assumptionsHeading')}</h4>
               {activeRec.assumptions.length === 0 ? (
                 <p className="small muted">No unverified assumptions recorded.</p>
               ) : (
@@ -623,7 +626,7 @@ export function ResolutionRecommendationPanel({
             </div>
 
             <div className="rec-assess-card gaps">
-              <h4>Evidence Gaps, Contradictions &amp; Questions</h4>
+              <h4>{t('ai:evidenceGapsHeading')}</h4>
               {activeRec.evidence_gaps.missing_information.length === 0 &&
               activeRec.evidence_gaps.missing_documents.length === 0 &&
               activeRec.evidence_gaps.unverified_claims.length === 0 &&
@@ -690,7 +693,7 @@ export function ResolutionRecommendationPanel({
           {/* D. Evidence & Citation Inspection */}
           <div className="rec-evidence-section" aria-label="Evidence and citations">
             <div className="rec-section-header">
-              <h3>Retrieved Evidence &amp; Source Citations</h3>
+              <h3>{t('ai:retrievedEvidenceHeading')}</h3>
               <span className="small muted">
                 {activeRec.cited_chunk_ids.length} cited ·{' '}
                 {activeRec.retrieved_evidence.length} retrieved
@@ -779,7 +782,7 @@ export function ResolutionRecommendationPanel({
           {/* E. Controlled Human-in-the-Loop Officer Review Controls */}
           <div className="rec-review-bar" aria-label="Officer review controls">
             <div>
-              <h3>Human-in-the-Loop Officer Decision</h3>
+              <h3>{t('ai:officerDecisionHeading')}</h3>
               <p className="small muted">
                 Approving approves only this advisory recommendation. Actual grievance resolution
                 remains under the authorized grievance lifecycle workflow.
