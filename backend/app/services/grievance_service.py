@@ -411,6 +411,12 @@ def submit_grievance(
             )
             if is_replay:
                 return grievance, True
+            from app.config import settings
+
+            if settings.auto_assignment_on_submit:
+                from app.services.autonomous_routing_service import run_autonomous_routing_for_grievance
+
+                run_autonomous_routing_for_grievance(db, grievance=grievance)
             db.commit()
     except DeferredGrievanceFailure as exc:
         db.rollback()

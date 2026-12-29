@@ -1094,6 +1094,13 @@ def confirm_and_submit_intake_draft(
                 grievance=grievance,
                 confirmed_at=utc_now(),
             )
+            if not is_replay:
+                from app.config import settings
+
+                if settings.auto_assignment_on_submit:
+                    from app.services.autonomous_routing_service import run_autonomous_routing_for_grievance
+
+                    run_autonomous_routing_for_grievance(db, grievance=grievance)
             db.commit()
             db.refresh(draft)
             db.refresh(grievance)

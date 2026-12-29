@@ -161,6 +161,7 @@ def catalog_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             },
         )
         assert citizen_login.status_code == 200
+        client.cookies.clear()
         citizen_token = citizen_login.json()["access_token"]
 
         yield {

@@ -44,6 +44,7 @@ def dup_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
     monkeypatch.setattr(settings, "database_url", db_url)
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
+    monkeypatch.setattr(settings, "auto_assignment_on_submit", False)
     monkeypatch.setattr(settings, "duplicate_similarity_threshold", 0.45)
     monkeypatch.setattr(settings, "duplicate_high_confidence_threshold", 0.75)
     monkeypatch.setattr(settings, "duplicate_time_window_days", 30)

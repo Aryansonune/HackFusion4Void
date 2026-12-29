@@ -105,6 +105,10 @@ class AdminCreateUserRequest(BaseModel):
     role: UserRole
     department_id: str | None = Field(default=None, max_length=32)
     can_handle_sensitive: bool = False
+    is_available: bool = True
+    jurisdiction_area: str | None = Field(default=None, max_length=128)
+    skills_json: list[str] = Field(default_factory=list)
+    is_designated_duty_officer: bool = False
 
     @field_validator("email")
     @classmethod
@@ -143,6 +147,10 @@ class AdminUpdateUserRequest(BaseModel):
     department_id: str | None = Field(default=None, max_length=32)
     can_handle_sensitive: bool | None = None
     is_active: bool | None = None
+    is_available: bool | None = None
+    jurisdiction_area: str | None = Field(default=None, max_length=128)
+    skills_json: list[str] | None = None
+    is_designated_duty_officer: bool | None = None
 
     @field_validator("full_name")
     @classmethod
@@ -182,6 +190,10 @@ class UserPublicResponse(BaseModel):
     department_id: str | None
     can_handle_sensitive: bool
     is_active: bool
+    is_available: bool = True
+    jurisdiction_area: str | None = None
+    skills_json: list[str] = Field(default_factory=list)
+    is_designated_duty_officer: bool = False
     created_at: datetime
     updated_at: datetime
     last_login_at: datetime | None

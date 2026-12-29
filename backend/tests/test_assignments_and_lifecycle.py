@@ -54,6 +54,7 @@ def _login(client: TestClient, email: str, password: str) -> str:
         json={"email": email, "password": password},
     )
     assert resp.status_code == 200
+    client.cookies.clear()
     return resp.json()["access_token"]
 
 
@@ -138,6 +139,7 @@ def lifecycle_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
     monkeypatch.setattr(settings, "database_url", db_url)
+    monkeypatch.setattr(settings, "auto_assignment_on_submit", False)
     reset_rate_limiters()
     configure_argon2_concurrency(settings.argon2_max_concurrency)
 

@@ -70,6 +70,7 @@ def triage_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("JWT_SECRET_KEY", "Phase43TriageSecretKey_WithEnoughEntropy_12345")
     monkeypatch.setattr(settings, "database_url", db_url)
     monkeypatch.setattr(settings, "jwt_secret_key", "Phase43TriageSecretKey_WithEnoughEntropy_12345")
+    monkeypatch.setattr(settings, "auto_assignment_on_submit", False)
     monkeypatch.setattr(settings, "approved_audit_model_names", ["gemini-2.5-flash"])
     monkeypatch.setattr(settings, "triage_low_confidence_threshold", 0.70)
     monkeypatch.setattr(settings, "triage_high_risk_priorities", ["P1"])

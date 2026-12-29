@@ -94,6 +94,7 @@ def _register_and_login_citizen(
         json={"email": email, "password": "CitizenPassword!123"},
     )
     assert login.status_code == 200
+    client.cookies.clear()
     return reg.json()["user_id"], login.json()["access_token"]
 
 
@@ -133,6 +134,7 @@ def grievance_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
     monkeypatch.setattr(settings, "database_url", db_url)
+    monkeypatch.setattr(settings, "auto_assignment_on_submit", False)
     reset_rate_limiters()
     configure_argon2_concurrency(settings.argon2_max_concurrency)
 
@@ -182,6 +184,7 @@ def grievance_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             },
         )
         assert officer_login.status_code == 200
+        client.cookies.clear()
         officer_token = officer_login.json()["access_token"]
 
         citizen1_id, citizen1_token = _register_and_login_citizen(

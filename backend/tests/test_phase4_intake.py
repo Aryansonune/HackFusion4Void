@@ -124,6 +124,7 @@ def _register_and_login_citizen(client: TestClient, email: str, password: str = 
     assert r_reg.status_code == 201, r_reg.text
     r_log = client.post("/api/v1/auth/login", json={"email": email, "password": password})
     assert r_log.status_code == 200, r_log.text
+    client.cookies.clear()
     return r_log.json()["access_token"]
 
 

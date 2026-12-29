@@ -53,6 +53,7 @@ def sla_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
     monkeypatch.setattr(settings, "database_url", db_url)
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
+    monkeypatch.setattr(settings, "auto_assignment_on_submit", False)
 
     command.upgrade(_build_alembic_cfg(db_url), "head")
 
