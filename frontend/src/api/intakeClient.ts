@@ -3,6 +3,7 @@ import type {
   AuthTokenResponse,
   CategoryOption,
   CitizenEvidenceUploadResponse,
+  CitizenFollowUpResponse,
   CitizenGrievanceDetail,
   CitizenHistoryListResponse,
   IntakeConfirmSubmitResponse,
@@ -325,4 +326,21 @@ export async function uploadCitizenEvidence(
     throw new ApiClientError(await parseErrorDetail(resp), resp.status)
   }
   return (await resp.json()) as CitizenEvidenceUploadResponse
+}
+
+export async function submitCitizenFollowUp(
+  token: string,
+  grievanceId: string,
+  answersJson: Record<string, unknown>,
+  idempotencyKey: string,
+): Promise<CitizenFollowUpResponse> {
+  return jsonRequest<CitizenFollowUpResponse>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/follow-up`,
+    {
+      method: 'POST',
+      token,
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({ answers_json: answersJson }),
+    },
+  )
 }

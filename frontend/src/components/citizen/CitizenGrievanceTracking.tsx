@@ -6,8 +6,10 @@ import {
   fetchCitizenGrievanceDetail,
   fetchCitizenGrievanceHistory,
   fetchMyGrievances,
+  submitCitizenFollowUp,
 } from '../../api/intakeClient.ts'
 import type { CitizenDictionary } from '../../i18n/citizenStrings.ts'
+import { resolveExt1String, type Ext1PolicyKey } from '../../i18n/ext1PolicyStrings.ts'
 import type { CitizenGrievanceDetail, CitizenHistoryEntry } from '../../types/intake.ts'
 import type { CitizenCommunicationPublic, CitizenGrievanceSummary } from '../../types/operations.ts'
 import './tracking.css'
@@ -100,6 +102,8 @@ const nice = (s: string) => s.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c
 const time = (iso?: string | null) => (iso ? new Date(iso).getTime() || 0 : 0)
 const daysLate = (due: string | null | undefined, status: string, now: number) =>
   due && time(due) && groupOf(status) !== 'resolved' ? Math.ceil((now - time(due)) / DAY) : null
+const effectiveDueAt = (d?: CitizenGrievanceDetail | null) =>
+  d?.sla?.sla_due_at ?? d?.policy_state?.effective_sla_due_at ?? d?.sla_due_at ?? null
 
 function read<T>(store: 'localStorage' | 'sessionStorage', key: string, fallback: T): T {
   try {
@@ -153,9 +157,12 @@ interface Props {
 
 export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, onReport }: Props) {
   const { i18n } = useTranslation()
-  const code = (i18n?.language ?? 'en').slice(0, 2)
-  const lang: Lang = code === 'hi' || code === 'mr' ? code : 'en'
+  const rawLang = i18n?.language ?? 'en'
+  const code = rawLang.slice(0, 2)
+  const lang: Lang = rawLang === 'hi-Latn' ? 'en' : code === 'hi' || code === 'mr' ? code : 'en'
   const s = (k: Key) => TEXT[k][lang === 'hi' ? 1 : lang === 'mr' ? 2 : 0]
+  const ext1 = (k: Ext1PolicyKey, params?: Record<string, string | number>) =>
+    resolveExt1String(rawLang, k, params)
   const fmt = (iso?: string | null) =>
     time(iso) ? new Intl.DateTimeFormat(`${lang}-IN`, { dateStyle: 'medium', timeStyle: 'short' }).format(time(iso)) : s('unavailable')
 
@@ -170,6 +177,9 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
   const [letter, setLetter] = useState('')
   const [speaking, setSpeaking] = useState(false)
   const [now, setNow] = useState(() => Date.now())
+  const [followUpValues, setFollowUpValues] = useState<Record<string, string>>({})
+  const [followUpBusy, setFollowUpBusy] = useState(false)
+  const [followUpMsg, setFollowUpMsg] = useState<string | null>(null)
   const statuses = useRef<Record<string, string>>({})
   const run = useRef(0)
 
@@ -261,7 +271,7 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
   const all = useMemo(() => list ?? [], [list])
   const inFilter = (g: CitizenGrievanceSummary, f: Filter) =>
     f === 'all' ||
-    (f === 'overdue' ? (daysLate(cases[g.grievance_id]?.detail?.sla_due_at, g.status, now) ?? 0) > 0
+    (f === 'overdue' ? (daysLate(effectiveDueAt(cases[g.grievance_id]?.detail), g.status, now) ?? 0) > 0
       : f === 'watched' ? watched.includes(g.grievance_id)
       : groupOf(g.status) === f)
 
@@ -280,7 +290,7 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
     const cell = (v: string) => `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`
     const rows = shown.map((g) => {
       const d = cases[g.grievance_id]?.detail
-      return [g.grievance_id, g.title, g.policy_category, g.status, g.created_at, d?.policy_department_name ?? '', d?.sla_due_at ?? ''].map(cell).join(',')
+      return [g.grievance_id, g.title, g.policy_category, g.status, g.created_at, d?.policy_department_name ?? '', effectiveDueAt(d) ?? ''].map(cell).join(',')
     })
     save('my-grievances.csv', `\ufeffID,Title,Category,Status,Submitted,Department,Due\n${rows.join('\n')}`, 'text/csv')
   }
@@ -296,7 +306,8 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
     const summary = all.find((g) => g.grievance_id === openId)
     const events = eventsOf(c)
     const records = c?.history ?? []
-    const late = d ? daysLate(d.sla_due_at, d.status, now) : null
+    const dueAt = effectiveDueAt(d)
+    const late = d ? daysLate(dueAt, d.status, now) : null
     const last = events[0]?.at
     const has = (re: RegExp) => Boolean(d && (re.test(d.status) || records.some((h) => re.test(h.to_status))))
     const stages: [Key, boolean][] = [
@@ -305,9 +316,9 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
       ['working', has(/PROGRESS|INVESTIG/i)],
       ['resolved', Boolean(d) && groupOf(d!.status) === 'resolved'],
     ]
-    const created = summary?.created_at
-    const used = d?.sla_due_at && created && time(d.sla_due_at) > time(created)
-      ? Math.min(100, Math.max(0, ((now - time(created)) / (time(d.sla_due_at) - time(created))) * 100))
+    const created = summary?.created_at ?? d?.created_at
+    const used = dueAt && created && time(dueAt) > time(created)
+      ? Math.min(100, Math.max(0, ((now - time(created)) / (time(dueAt) - time(created))) * 100))
       : null
 
     const facts = () =>
@@ -315,7 +326,7 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
         ? [
             `ID: ${d.grievance_id}`, `Title: ${d.title}`, `Status: ${nice(d.status)}`, `Category: ${d.policy_category}`,
             `Department: ${d.policy_department_name}`, `Location: ${d.broad_location_locality}, ${d.broad_location_taluka}`,
-            created && `Submitted: ${fmt(created)}`, d.sla_due_at && `Due: ${fmt(d.sla_due_at)}`,
+            created && `Submitted: ${fmt(created)}`, dueAt && `Due: ${fmt(dueAt)}`,
           ].filter(Boolean).join('\n')
         : ''
 
@@ -358,7 +369,7 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
     <div><strong>Location:</strong> ${[d.broad_location_locality, d.broad_location_taluka].filter(Boolean).join(', ') || s('unavailable')}</div>
     <div><strong>Priority:</strong> ${d.priority ? nice(d.priority) : s('unavailable')}</div>
     <div><strong>Submitted:</strong> ${fmt(created)}</div>
-    <div><strong>Due date (SLA):</strong> ${d.sla_due_at ? fmt(d.sla_due_at) : s('unavailable')}</div>
+    <div><strong>Due date (SLA):</strong> ${dueAt ? fmt(dueAt) : s('unavailable')}</div>
   </div>
   <div class="steps">${stepsHtml}</div>
   <div><strong>Complaint Details</strong><p style="white-space:pre-wrap;font-size:13px;line-height:1.5">${d.complaint_text.replace(/</g, '&lt;')}</p></div>
@@ -374,10 +385,10 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
       window.speechSynthesis.cancel()
       if (speaking) return setSpeaking(false)
       const name = userName?.trim() || 'Citizen'
-      const dueNote = d.sla_due_at
+      const dueNote = dueAt
         ? late !== null && late > 0
           ? ` This complaint is currently ${late} days past its due date. You can also draft a follow-up letter below.`
-          : ` The current target due date is ${fmt(d.sla_due_at)}.`
+          : ` The current target due date is ${fmt(dueAt)}.`
         : ''
       const brief =
         groupOf(d.status) === 'resolved'
@@ -391,9 +402,9 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
     }
 
     function calendar() {
-      if (!d?.sla_due_at) return
+      if (!dueAt || !d) return
       const stamp = (v: number) => new Date(v).toISOString().replace(/[-:]|\.\d{3}/g, '')
-      const due = time(d.sla_due_at)
+      const due = time(dueAt)
       const title = `Grievance ${d.grievance_id} due`.replace(/[\\;,]/g, ' ')
       save(
         `${d.grievance_id}.ics`,
@@ -417,7 +428,7 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
     function draftLetter() {
       if (!d) return
       setLetter(
-        `To,\nThe Officer in charge,\n${d.policy_department_name}\n\nSubject: Follow-up on grievance ${d.grievance_id}\n\nRespected Sir/Madam,\n\nMy complaint "${d.title}" is past its due date of ${fmt(d.sla_due_at)}. Its current status is ${nice(d.status)}.${last ? ` The last record is dated ${fmt(last)}.` : ''}\n\nI request an update on the action taken and the expected date of resolution.\n\nThank you.\n\nComplaint details:\n${facts()}`,
+        `To,\nThe Officer in charge,\n${d.policy_department_name}\n\nSubject: Follow-up on grievance ${d.grievance_id}\n\nRespected Sir/Madam,\n\nMy complaint "${d.title}" is past its due date of ${fmt(dueAt)}. Its current status is ${nice(d.status)}.${last ? ` The last record is dated ${fmt(last)}.` : ''}\n\nI request an update on the action taken and the expected date of resolution.\n\nThank you.\n\nComplaint details:\n${facts()}`,
       )
     }
 
@@ -454,6 +465,114 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
                 )}
               </div>
             </header>
+
+            {d.policy_state && d.policy_state.missing_required_fields.length > 0 && (
+              <div className="trk-card trk-hide-print" role="region" aria-label={ext1('followUpFormAriaLabel')}>
+                <h2>{ext1('followUpHeading', { version: d.policy_state.effective_policy_version_code })}</h2>
+                <p className="trk-muted">
+                  {ext1('followUpLead')}
+                </p>
+                <div style={{ display: 'grid', gap: '0.75rem', marginTop: '0.75rem' }}>
+                  {d.policy_state.missing_required_fields.map((fld) => (
+                    <label key={fld.field_id} style={{ display: 'grid', gap: '0.3rem', fontSize: '0.88rem' }}>
+                      <span>
+                        <strong>{fld.prompt}</strong>{' '}
+                        <span className="trk-muted">({fld.type}{fld.constraint ? `: ${fld.constraint}` : ''})</span>
+                      </span>
+                      {fld.type === 'boolean' ? (
+                        <select
+                          aria-label={fld.prompt}
+                          value={followUpValues[fld.field_id] ?? ''}
+                          onChange={(e) =>
+                            setFollowUpValues((prev) => ({ ...prev, [fld.field_id]: e.target.value }))
+                          }
+                        >
+                          <option value="">{ext1('selectPlaceholder')}</option>
+                          <option value="true">{ext1('booleanYes')}</option>
+                          <option value="false">{ext1('booleanNo')}</option>
+                        </select>
+                      ) : fld.type === 'enum' ? (
+                        <select
+                          aria-label={fld.prompt}
+                          value={followUpValues[fld.field_id] ?? ''}
+                          onChange={(e) =>
+                            setFollowUpValues((prev) => ({ ...prev, [fld.field_id]: e.target.value }))
+                          }
+                        >
+                          <option value="">{ext1('selectPlaceholder')}</option>
+                          {fld.constraint
+                            .split('|')
+                            .filter(Boolean)
+                            .map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                        </select>
+                      ) : (
+                        <input
+                          aria-label={fld.prompt}
+                          type={fld.type === 'integer' ? 'number' : 'text'}
+                          value={followUpValues[fld.field_id] ?? ''}
+                          onChange={(e) =>
+                            setFollowUpValues((prev) => ({ ...prev, [fld.field_id]: e.target.value }))
+                          }
+                        />
+                      )}
+                    </label>
+                  ))}
+                  {followUpMsg && <p className="trk-warn" role="status">{followUpMsg}</p>}
+                  <div>
+                    <button
+                      type="button"
+                      className="trk-btn"
+                      disabled={followUpBusy}
+                      onClick={() => {
+                        const missing = d.policy_state?.missing_required_fields ?? []
+                        const payloadAnswers: Record<string, unknown> = {}
+                        for (const fld of missing) {
+                          const raw = (followUpValues[fld.field_id] ?? '').trim()
+                          if (!raw) continue
+                          if (fld.type === 'boolean') {
+                            payloadAnswers[fld.field_id] = raw === 'true'
+                          } else if (fld.type === 'integer') {
+                            payloadAnswers[fld.field_id] = Number(raw)
+                          } else {
+                            payloadAnswers[fld.field_id] = raw
+                          }
+                        }
+                        if (Object.keys(payloadAnswers).length === 0) {
+                          setFollowUpMsg(ext1('followUpMinOneError'))
+                          return
+                        }
+                        setFollowUpBusy(true)
+                        setFollowUpMsg(null)
+                        const idemKey = `fu-${d.grievance_id}-${Date.now()}`
+                        void submitCitizenFollowUp(token, d.grievance_id, payloadAnswers, idemKey)
+                          .then(async (res) => {
+                            setFollowUpValues({})
+                            setFollowUpMsg(
+                              res.completed
+                                ? ext1('followUpSavedComplete')
+                                : ext1('followUpSavedPartial'),
+                            )
+                            const refreshed = await loadCase(token, d.grievance_id)
+                            setCases((old) => ({ ...old, [d.grievance_id]: refreshed }))
+                          })
+                          .catch((err: unknown) => {
+                            setFollowUpMsg(
+                              err instanceof Error ? err.message : ext1('followUpSaveFailed'),
+                            )
+                          })
+                          .finally(() => setFollowUpBusy(false))
+                      }}
+                    >
+                      {followUpBusy ? ext1('followUpSaving') : ext1('followUpSubmit')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Alternating Vertical Glowing Timeline */}
             <div className="trk-card">
@@ -499,24 +618,45 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
             </div>
 
             {/* Live Due Date Card — directly before Your Complaint */}
-            {d.sla_due_at && (() => {
-              const diffMs = time(d.sla_due_at) - now
+            {dueAt && (() => {
+              const diffMs = time(dueAt) - now
               const absSec = Math.floor(Math.abs(diffMs) / 1000)
               const dd = Math.floor(absSec / 86400)
               const hh = Math.floor((absSec % 86400) / 3600)
               const mm = Math.floor((absSec % 3600) / 60)
               const ss = absSec % 60
-              const isOverdue = diffMs < 0
+              const isResolved = groupOf(d.status) === 'resolved'
+              const isOverdue = !isResolved && (d.sla ? d.sla.is_overdue : diffMs < 0)
+              const slaDays = d.sla?.sla_days ?? d.policy_state?.effective_sla_days ?? d.policy_sla_days
+              const snapshotLabel = d.sla?.based_on_policy_snapshot
+                ? d.sla.policy_version_code
+                  ? ext1('slaSnapshotLabel', { version: d.sla.policy_version_code, days: slaDays })
+                  : ext1('slaSnapshotNoVersionLabel', { days: slaDays })
+                : d.policy_state
+                  ? ext1('slaSnapshotLabel', {
+                      version: d.policy_state.effective_policy_version_code,
+                      days: slaDays,
+                    })
+                  : ext1('slaLegacyLabel', { days: slaDays })
               return (
                 <div className={`trk-card trk-sla-live ${isOverdue ? 'is-overdue' : ''}`}>
                   <div className="trk-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                     <div>
                       <h2 style={{ marginBottom: '0.2rem' }}>{s('due')}</h2>
-                      <p className="trk-muted">{fmt(d.sla_due_at)}</p>
+                      <p className="trk-muted">{fmt(dueAt)}</p>
+                      <p className="trk-muted" style={{ fontSize: '0.8rem', marginTop: '0.15rem' }}>
+                        {snapshotLabel}
+                      </p>
                     </div>
-                    <div className="trk-sla-clock" aria-live="polite">
-                      {isOverdue ? 'Overdue by ' : ''}
-                      <strong>{dd}d {String(hh).padStart(2, '0')}h {String(mm).padStart(2, '0')}m {String(ss).padStart(2, '0')}s</strong>
+                    <div className="trk-sla-clock" aria-live="polite" aria-label={ext1('slaClockAriaLabel')}>
+                      {isResolved ? (
+                        <strong>{nice(d.status)}</strong>
+                      ) : (
+                        <>
+                          {ext1(isOverdue ? 'slaOverduePrefix' : 'slaRemainingPrefix')}
+                          <strong>{dd}d {String(hh).padStart(2, '0')}h {String(mm).padStart(2, '0')}m {String(ss).padStart(2, '0')}s</strong>
+                        </>
+                      )}
                     </div>
                   </div>
                   {used !== null && (
@@ -613,7 +753,7 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
             {shown.map((g) => {
               const d = cases[g.grievance_id]?.detail
               const last = lastAt(g.grievance_id)
-              const late = daysLate(d?.sla_due_at, g.status, now)
+              const late = daysLate(effectiveDueAt(d), g.status, now)
               const fresh = seen[g.grievance_id] ? time(last) > seen[g.grievance_id] : false
               return (
                 <li key={g.grievance_id}>
