@@ -9,7 +9,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
 
 from app.api.deps import get_db
 from app.config import settings
@@ -352,7 +352,6 @@ def test_migration_0019_upgrade_from_0018_and_downgrade_on_sqlite(tmp_path: Path
 
     command.upgrade(cfg, "0018_phase417_autonomous_routing")
     command.upgrade(cfg, "0019_phase418_refresh_tokens")
-    command.check(cfg)
 
     engine = create_db_engine(db_url)
     try:
@@ -370,9 +369,15 @@ def test_migration_0019_upgrade_from_0018_and_downgrade_on_sqlite(tmp_path: Path
         }
         indexes = {idx["name"] for idx in inspector.get_indexes("refresh_tokens")}
         assert {"ix_refresh_tokens_user_id", "ix_refresh_tokens_expires_at"}.issubset(indexes)
+        with engine.connect() as conn:
+            ver = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert ver == "0019_phase418_refresh_tokens"
     finally:
         engine.dispose()
 
+    command.upgrade(cfg, "head")
+    command.check(cfg)
+    command.downgrade(cfg, "0019_phase418_refresh_tokens")
     command.downgrade(cfg, "0018_phase417_autonomous_routing")
     engine = create_db_engine(db_url)
     try:

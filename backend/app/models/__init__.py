@@ -84,6 +84,12 @@ from app.models.knowledge import (
     KnowledgeSourceOrigin,
 )
 from app.models.refresh_token import RefreshToken
+from app.models.silent_followup import (
+    CitizenFollowupEvent,
+    CitizenFollowupState,
+    FollowupKind,
+    FollowupStatus,
+)
 from app.models.resolution_recommendation import (
     RecommendationStatus,
     ResolutionRecommendation,

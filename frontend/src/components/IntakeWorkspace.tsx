@@ -7,11 +7,24 @@ import {
   confirmIntakeDraft,
   createTextIntakeDraft,
   fetchCategories,
+  fetchIntakeDraft,
   fetchSupportedLanguages,
   patchIntakeDraft,
   uploadVoiceIntake,
 } from '../api/intakeClient.ts'
 import { CitizenCommunicationsSection } from './CitizenCommunicationsSection.tsx'
+import {
+  classifySubmissionError,
+  clearLocalDraft,
+  isLikelyNetworkError,
+  listPendingSubmissions,
+  loadLocalDraft,
+  putPendingSubmission,
+  removePendingSubmission,
+  saveLocalDraft,
+  type OfflineDraftSnapshot,
+  type PendingSubmissionItem,
+} from '../lib/offlineOutbox.ts'
 import type {
   CategoryOption,
   ConfirmedLanguageCode,
@@ -76,12 +89,21 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
   const [isRecording, setIsRecording] = useState(false)
   const [recordingSeconds, setRecordingSeconds] = useState(0)
 
+  // Offline draft recovery & pending submission outbox (Phase 2 & 3)
+  const [isOnline, setIsOnline] = useState<boolean>(
+    () => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true),
+  )
+  const [recoverableDraft, setRecoverableDraft] = useState<OfflineDraftSnapshot | null>(null)
+  const [pendingOutbox, setPendingOutbox] = useState<PendingSubmissionItem[]>([])
+  const [retryingKey, setRetryingKey] = useState<string | null>(null)
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const timerRef = useRef<number | null>(null)
   const recSecondsRef = useRef<number>(0)
   const submitInFlightRef = useRef<boolean>(false)
+  const retryingRef = useRef<boolean>(false)
 
   useEffect(() => {
     let active = true
@@ -119,6 +141,206 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
       streamRef.current?.getTracks().forEach((track) => track.stop())
     }
   }, [])
+
+  // Load saved offline draft & pending submissions for this citizen on mount
+  useEffect(() => {
+    let active = true
+    async function hydrateOfflineState() {
+      const [saved, outbox] = await Promise.all([
+        loadLocalDraft(userEmail),
+        listPendingSubmissions(userEmail),
+      ])
+      if (!active) return
+      if (saved && (saved.messageInput || saved.title || saved.description || saved.draftId)) {
+        setRecoverableDraft(saved)
+      }
+      setPendingOutbox(outbox.filter((item) => item.status !== 'SYNCED'))
+    }
+    void hydrateOfflineState()
+    return () => {
+      active = false
+    }
+  }, [userEmail])
+
+  // Debounced auto-save of unfinished draft to IndexedDB
+  useEffect(() => {
+    if (receipt || (!messageInput.trim() && !editTitle.trim() && !editDescription.trim() && !draft)) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      void saveLocalDraft({
+        userKey: userEmail,
+        draftId: draft?.draft_id ?? null,
+        messageInput,
+        categoryId: editCategoryId,
+        title: editTitle,
+        description: editDescription,
+        transcript: editTranscript,
+        confirmedLanguage: editConfirmedLang,
+        taluka: editTaluka,
+        locality: editLocality,
+        district: editDistrict,
+        stateName: editState,
+        idempotencyKey,
+        savedAt: new Date().toISOString(),
+      })
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [
+    userEmail, draft, receipt, messageInput, editCategoryId, editTitle, editDescription,
+    editTranscript, editConfirmedLang, editTaluka, editLocality, editDistrict, editState, idempotencyKey,
+  ])
+
+  async function retryPendingItem(item: PendingSubmissionItem) {
+    if (retryingRef.current) return
+    retryingRef.current = true
+    setRetryingKey(item.idempotencyKey)
+    setErrorMsg(null)
+    try {
+      await putPendingSubmission({
+        ...item,
+        status: 'SYNCING',
+        attempts: item.attempts + 1,
+        updatedAt: new Date().toISOString(),
+      })
+      const confirmed = await confirmIntakeDraft(token, item.draftId, item.idempotencyKey)
+      await removePendingSubmission(item.idempotencyKey)
+      await clearLocalDraft(userEmail)
+      setPendingOutbox((prev) => prev.filter((p) => p.idempotencyKey !== item.idempotencyKey))
+      syncDraftToForm(confirmed.draft)
+      setReceipt(confirmed)
+      setStatusNotice(
+        confirmed.is_idempotent_replay
+          ? `Already received! Returning existing grievance ${confirmed.grievance.grievance_id} (no duplicate created).`
+          : `Pending submission synced! Grievance ID: ${confirmed.grievance.grievance_id}.`,
+      )
+    } catch (err) {
+      const classified = classifySubmissionError(err)
+      const updatedItem: PendingSubmissionItem = {
+        ...item,
+        status: classified.status,
+        attempts: item.attempts + 1,
+        lastError: classified.message,
+        updatedAt: new Date().toISOString(),
+      }
+      await putPendingSubmission(updatedItem)
+      setPendingOutbox((prev) =>
+        prev.map((p) => (p.idempotencyKey === item.idempotencyKey ? updatedItem : p)),
+      )
+      setErrorMsg(classified.message)
+      if (classified.status === 'AUTH_REQUIRED') {
+        setStatusNotice('Your pending submission is safely saved. Please sign in again and retry.')
+      }
+    } finally {
+      retryingRef.current = false
+      setRetryingKey(null)
+    }
+  }
+
+  // Track online/offline status & auto-retry only retryable pending submissions on reconnect
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true)
+      setStatusNotice('Back online! Checking pending submissions...')
+      void listPendingSubmissions(userEmail).then((items) => {
+        const retryable = items.filter(
+          (i) => i.status === 'PENDING_SYNC' || i.status === 'RETRYABLE_ERROR',
+        )
+        setPendingOutbox(items.filter((i) => i.status !== 'SYNCED'))
+        if (retryable.length > 0 && !retryingRef.current) {
+          void retryPendingItem(retryable[0])
+        }
+      })
+    }
+    const onOffline = () => {
+      setIsOnline(false)
+      setStatusNotice('You are offline. Drafts and submissions stay safely saved on this device.')
+    }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userEmail, token])
+
+  async function handleResumeLocalDraft() {
+    if (!recoverableDraft) return
+    const snapshot = recoverableDraft
+    const preservedKey = snapshot.idempotencyKey || makeIdempotencyKey()
+    setErrorMsg(null)
+    setProcessingLabel(snapshot.draftId ? 'Restoring your saved draft...' : null)
+
+    try {
+      if (snapshot.draftId) {
+        const serverDraft = await fetchIntakeDraft(token, snapshot.draftId)
+        syncDraftToForm(serverDraft, { preserveIdempotencyKey: true })
+        setIdempotencyKey(preservedKey)
+        // Overlay any unsaved local edits made before refresh
+        if (snapshot.messageInput) setMessageInput(snapshot.messageInput)
+        if (snapshot.categoryId) setEditCategoryId(snapshot.categoryId)
+        if (snapshot.title) setEditTitle(snapshot.title)
+        if (snapshot.description) setEditDescription(snapshot.description)
+        if (snapshot.transcript) setEditTranscript(snapshot.transcript)
+        if (snapshot.confirmedLanguage) {
+          setEditConfirmedLang(snapshot.confirmedLanguage as ConfirmedLanguageCode)
+        }
+        if (snapshot.taluka) setEditTaluka(snapshot.taluka)
+        if (snapshot.locality) setEditLocality(snapshot.locality)
+        if (snapshot.district) setEditDistrict(snapshot.district)
+        if (snapshot.stateName) setEditState(snapshot.stateName)
+        setRecoverableDraft(null)
+        setStatusNotice(`Resumed your existing draft (${serverDraft.draft_id}).`)
+        return
+      }
+      // Purely local unsent text (no server draft created yet)
+      setMessageInput(snapshot.messageInput)
+      setEditCategoryId(snapshot.categoryId)
+      setEditTitle(snapshot.title)
+      setEditDescription(snapshot.description)
+      setEditTranscript(snapshot.transcript)
+      setEditConfirmedLang((snapshot.confirmedLanguage as ConfirmedLanguageCode | '') || '')
+      setEditTaluka(snapshot.taluka)
+      setEditLocality(snapshot.locality)
+      setEditDistrict(snapshot.district)
+      setEditState(snapshot.stateName)
+      setIdempotencyKey(preservedKey)
+      setRecoverableDraft(null)
+      setStatusNotice('Resumed your unfinished draft from this device.')
+    } catch (err) {
+      if (err instanceof ApiClientError && (err.status === 404 || err.status === 409)) {
+        await clearLocalDraft(userEmail)
+        setRecoverableDraft(null)
+        setErrorMsg('Saved draft is no longer active on the server. You can start a new draft.')
+      } else if (isLikelyNetworkError(err)) {
+        // Keep recoverableDraft & original draftId intact so we never create a duplicate draft offline
+        setMessageInput(snapshot.messageInput)
+        setEditCategoryId(snapshot.categoryId)
+        setEditTitle(snapshot.title)
+        setEditDescription(snapshot.description)
+        setEditTranscript(snapshot.transcript)
+        setEditConfirmedLang((snapshot.confirmedLanguage as ConfirmedLanguageCode | '') || '')
+        setEditTaluka(snapshot.taluka)
+        setEditLocality(snapshot.locality)
+        setEditDistrict(snapshot.district)
+        setEditState(snapshot.stateName)
+        setIdempotencyKey(preservedKey)
+        setErrorMsg(
+          `Offline: kept original draft (${snapshot.draftId}) pending. Reconnect and click Resume Saved Draft to reload the server review form.`,
+        )
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to resume saved draft.')
+      }
+    } finally {
+      setProcessingLabel(null)
+    }
+  }
+
+  function handleDiscardLocalDraft() {
+    void clearLocalDraft(userEmail)
+    setRecoverableDraft(null)
+  }
 
   function resolveInitialConfirmedLanguage(targetDraft: IntakeDraft): ConfirmedLanguageCode | '' {
     return (
@@ -360,17 +582,57 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
         }
       }
 
+      const nowIso = new Date().toISOString()
+      const queued: PendingSubmissionItem = {
+        idempotencyKey: confirmKey,
+        userKey: userEmail,
+        draftId: activeDraft.draft_id,
+        title: editTitle || activeDraft.title || 'Pending citizen grievance',
+        categoryId: editCategoryId || activeDraft.candidate_category_id || '',
+        taluka: editTaluka || activeDraft.broad_location_taluka || '',
+        locality: editLocality || activeDraft.broad_location_locality || '',
+        status: 'SYNCING',
+        attempts: 1,
+        lastError: null,
+        serverGrievanceId: null,
+        isIdempotentReplay: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+      // Persist outbox entry BEFORE sending the network request so mid-flight drops keep the exact key
+      await putPendingSubmission(queued)
+      setPendingOutbox((prev) => [queued, ...prev.filter((p) => p.idempotencyKey !== confirmKey)])
+
       setProcessingLabel('Submitting confirmed grievance through Phase 3 workflow...')
-      const confirmed = await confirmIntakeDraft(token, activeDraft.draft_id, confirmKey)
-      syncDraftToForm(confirmed.draft)
-      setReceipt(confirmed)
-      setStatusNotice(
-        confirmed.is_idempotent_replay
-          ? 'Idempotent replay confirmed: existing grievance returned without duplication.'
-          : 'Grievance officially confirmed and submitted.',
-      )
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Grievance submission failed.')
+      try {
+        const confirmed = await confirmIntakeDraft(token, activeDraft.draft_id, confirmKey)
+        await removePendingSubmission(confirmKey)
+        await clearLocalDraft(userEmail)
+        setPendingOutbox((prev) => prev.filter((p) => p.idempotencyKey !== confirmKey))
+        syncDraftToForm(confirmed.draft)
+        setReceipt(confirmed)
+        setStatusNotice(
+          confirmed.is_idempotent_replay
+            ? 'Idempotent replay confirmed: existing grievance returned without duplication.'
+            : 'Grievance officially confirmed and submitted.',
+        )
+      } catch (err) {
+        const classified = classifySubmissionError(err)
+        const updated: PendingSubmissionItem = {
+          ...queued,
+          status: classified.status,
+          lastError: classified.message,
+          updatedAt: new Date().toISOString(),
+        }
+        await putPendingSubmission(updated)
+        setPendingOutbox((prev) => [updated, ...prev.filter((p) => p.idempotencyKey !== confirmKey)])
+        if (classified.status === 'PENDING_SYNC') {
+          setStatusNotice(classified.message)
+          setErrorMsg(null)
+        } else {
+          setErrorMsg(classified.message)
+        }
+      }
     } finally {
       submitInFlightRef.current = false
       setIsSubmitting(false)
@@ -411,6 +673,47 @@ export function IntakeWorkspace({ token, userEmail, onSignOut }: IntakeWorkspace
         </div>
       </header>
 
+      {!isOnline && (
+        <div className="alert error" role="alert">
+          Offline mode — drafts are auto-saved on this device and submissions stay pending until you reconnect.
+        </div>
+      )}
+      {recoverableDraft && !draft && !receipt && (
+        <div className="alert info" role="status" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <span>
+            Unfinished report saved locally ({recoverableDraft.title || recoverableDraft.messageInput.slice(0, 48) || 'Draft'}).
+          </span>
+          <span style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn primary" onClick={() => void handleResumeLocalDraft()}>
+              Resume Saved Draft
+            </button>
+            <button type="button" className="btn secondary" onClick={handleDiscardLocalDraft}>
+              Discard
+            </button>
+          </span>
+        </div>
+      )}
+      {pendingOutbox.length > 0 && (
+        <div className="alert info" role="status" style={{ display: 'grid', gap: 8 }}>
+          <strong>Pending Offline Submissions ({pendingOutbox.length}) — Zero duplicates guaranteed on retry:</strong>
+          {pendingOutbox.map((item) => (
+            <div key={item.idempotencyKey} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span>
+                <strong>{item.title}</strong> · Key: <code>{item.idempotencyKey.slice(0, 14)}…</code> · Status: <strong>{item.status}</strong> (attempts: {item.attempts})
+                {item.lastError && <div style={{ fontSize: 12, color: '#991b1b', marginTop: 2 }}>{item.lastError}</div>}
+              </span>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={retryingKey === item.idempotencyKey}
+                onClick={() => void retryPendingItem(item)}
+              >
+                {retryingKey === item.idempotencyKey ? 'Retrying...' : 'Retry Now'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {errorMsg && (
         <div className="alert error" role="alert">
           {errorMsg}

@@ -19,6 +19,7 @@ import type {
 import { LanguageSelector, ToastProvider } from '../ui/index.ts'
 import { OfficerGrievanceDetailPanel } from './OfficerGrievanceDetailPanel.tsx'
 import { OfficerIdCard } from './OfficerIdCard.tsx'
+import { SilentCitizenPanel } from '../SilentCitizenPanel.tsx'
 import './officer.css'
 import './OfficerPortal.css'
 
@@ -1235,7 +1236,9 @@ export function OfficerPortal({
             )}
 
             {view === 'Notifications' && (
-              <section className="ofc-panel" aria-label="Officer notifications">
+              <>
+                <SilentCitizenPanel token={token} role="OFFICER" />
+                <section className="ofc-panel" aria-label="Officer notifications">
                 <div className="ofc-section-head">
                   <div>
                     <h2 style={{ margin: 0 }}>Operational Alerts &amp; Notifications</h2>
@@ -1293,6 +1296,7 @@ export function OfficerPortal({
                   </ul>
                 )}
               </section>
+              </>
             )}
 
             {view === 'Profile' && (

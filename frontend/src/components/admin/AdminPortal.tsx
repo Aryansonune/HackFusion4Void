@@ -22,6 +22,7 @@ import {
   GrievanceRoutingInspector,
   WardHotspotAndExceptionsPanel,
 } from '../routing/AutonomousRoutingWidgets.tsx'
+import { SilentCitizenPanel } from '../SilentCitizenPanel.tsx'
 import { exportCsv, formatIsoDate, isSensitiveField, ragStatus, safeText, type AdminMainSection } from './adminUtils.ts'
 import { NavIcon } from './adminIcons.tsx'
 import './admin.css'
@@ -537,6 +538,7 @@ export function AdminPortal({
                 onSelectGrievance={(gid) => void openGrievanceDetail(gid)}
                 onRefreshParent={() => void loadAll(true)}
               />
+              <SilentCitizenPanel token={token} role="ADMIN" />
             </>
           )}
 

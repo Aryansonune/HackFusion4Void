@@ -5,6 +5,7 @@ import { CitizenAssistant } from './CitizenAssistant.tsx'
 
 vi.mock('../../api/intakeClient.ts', () => ({
   fetchCategories: vi.fn(() => Promise.resolve([])),
+  fetchIntakeDraft: vi.fn(() => Promise.reject(new Error('not found'))),
   createTextIntakeDraft: vi.fn(() => new Promise(() => {})),
   patchIntakeDraft: vi.fn(),
   confirmIntakeDraft: vi.fn(),
