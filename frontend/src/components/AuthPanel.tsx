@@ -1,22 +1,35 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
+import { useTranslation } from 'react-i18next'
+import '../i18n/index.ts'
 import { ApiClientError, loginCitizen, registerCitizen } from '../api/intakeClient.ts'
 import type { AuthTokenResponse } from '../types/intake.ts'
+import { Button, Input, Tabs } from './ui/index.ts'
 
 interface AuthPanelProps {
   onAuthenticated: (session: AuthTokenResponse) => void
+  initialMode?: 'login' | 'register'
+  externalNotice?: string | null
 }
 
-export function AuthPanel({ onAuthenticated }: AuthPanelProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+export function AuthPanel({
+  onAuthenticated,
+  initialMode = 'login',
+  externalNotice = null,
+}: AuthPanelProps) {
+  const { t } = useTranslation(['auth', 'common'])
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode)
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
+  const submitGuardRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
+    if (submitGuardRef.current || busy) return
+    submitGuardRef.current = true
     setError(null)
     setNotice(null)
     setBusy(true)
@@ -24,7 +37,7 @@ export function AuthPanel({ onAuthenticated }: AuthPanelProps) {
       if (mode === 'register') {
         await registerCitizen(email.trim(), fullName.trim(), password)
         const session = await loginCitizen(email.trim(), password)
-        setNotice('Citizen account created and signed in.')
+        setNotice(t('auth:accountCreatedNotice'))
         onAuthenticated(session)
       } else {
         const session = await loginCitizen(email.trim(), password)
@@ -34,105 +47,124 @@ export function AuthPanel({ onAuthenticated }: AuthPanelProps) {
       if (err instanceof ApiClientError) {
         setError(err.message)
       } else {
-        setError('Unable to reach authentication service.')
+        setError(t('auth:networkError'))
       }
     } finally {
       setBusy(false)
+      submitGuardRef.current = false
     }
   }
 
   return (
-    <section className="card auth-card" aria-labelledby="auth-heading">
-      <div className="auth-header">
-        <h2 id="auth-heading">Citizen Sign In</h2>
-        <p className="muted">
-          Authenticate with your citizen account before creating conversational drafts or submitting grievances.
+    <section
+      aria-labelledby="auth-heading"
+      style={{
+        maxWidth: '420px',
+        margin: '0 auto',
+        padding: '1.5rem 0',
+      }}
+    >
+      <div style={{ marginBottom: '1.5rem' }}>
+        <h2 id="auth-heading" style={{ margin: '0 0 0.4rem', fontSize: '1.5rem' }}>
+          {mode === 'login' ? t('auth:signInTitle') : t('auth:registerTitle')}
+        </h2>
+        <p style={{ margin: 0, color: 'var(--color-text-secondary)', fontSize: '0.92rem' }}>
+          {t('auth:subtitle')}
         </p>
       </div>
 
-      <div className="tab-row" role="tablist" aria-label="Authentication mode">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'login'}
-          className={mode === 'login' ? 'tab active' : 'tab'}
-          onClick={() => {
-            setMode('login')
+      <div style={{ marginBottom: '1.25rem' }}>
+        <Tabs
+          ariaLabel="Authentication mode"
+          value={mode}
+          onChange={(next) => {
+            setMode(next)
             setError(null)
+            setNotice(null)
           }}
-        >
-          Sign In
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'register'}
-          className={mode === 'register' ? 'tab active' : 'tab'}
-          onClick={() => {
-            setMode('register')
-            setError(null)
-          }}
-        >
-          Register Citizen
-        </button>
+          items={[
+            { id: 'login', label: t('auth:signInTab') },
+            { id: 'register', label: t('auth:registerTab') },
+          ]}
+        />
       </div>
 
       {error && (
-        <div className="alert error" role="alert">
+        <div
+          role="alert"
+          style={{
+            padding: '0.75rem 0.9rem',
+            border: '1px solid var(--color-danger-border)',
+            borderRadius: 'var(--radius-input)',
+            color: 'var(--color-danger)',
+            fontSize: '0.88rem',
+            marginBottom: '1rem',
+          }}
+        >
           {error}
         </div>
       )}
-      {notice && (
-        <div className="alert info" role="status">
-          {notice}
+      {(notice || externalNotice) && (
+        <div
+          role="status"
+          style={{
+            padding: '0.75rem 0.9rem',
+            border: '1px solid var(--color-border-strong)',
+            borderRadius: 'var(--radius-input)',
+            color: 'var(--color-text-primary)',
+            fontSize: '0.88rem',
+            marginBottom: '1rem',
+          }}
+        >
+          {notice ?? externalNotice}
         </div>
       )}
 
-      <form className="stack" onSubmit={handleSubmit}>
-        <label className="field">
-          <span>Email Address</span>
-          <input
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="citizen@example.org"
-          />
-        </label>
+      <form className="stack" onSubmit={(e) => void handleSubmit(e)}>
+        <Input
+          label={t('auth:emailLabel')}
+          type="email"
+          required
+          autoComplete="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="citizen@example.org"
+        />
 
         {mode === 'register' && (
-          <label className="field">
-            <span>Full Name</span>
-            <input
-              type="text"
-              required
-              minLength={2}
-              maxLength={255}
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Asha Kulkarni"
-            />
-          </label>
+          <Input
+            label={t('auth:fullNameLabel')}
+            type="text"
+            required
+            minLength={2}
+            maxLength={255}
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            placeholder="Asha Kulkarni"
+          />
         )}
 
-        <label className="field">
-          <span>Password</span>
-          <input
-            type="password"
-            required
-            minLength={8}
-            maxLength={128}
-            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Minimum 8 characters"
-          />
-        </label>
+        <Input
+          label={t('auth:passwordLabel')}
+          type="password"
+          required
+          minLength={8}
+          maxLength={128}
+          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder={t('auth:passwordPlaceholder')}
+        />
 
-        <button type="submit" className="btn primary" disabled={busy}>
-          {busy ? 'Authenticating...' : mode === 'login' ? 'Sign In' : 'Create Account & Sign In'}
-        </button>
+        <Button
+          type="submit"
+          variant="primary"
+          fullWidth
+          loading={busy}
+          loadingText={t('auth:authenticating')}
+        >
+          {mode === 'login' ? t('auth:signInTab') : t('auth:createAccountBtn')}
+        </Button>
       </form>
     </section>
   )
