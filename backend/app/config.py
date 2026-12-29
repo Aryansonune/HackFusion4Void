@@ -15,12 +15,33 @@ class Settings(BaseSettings):
     app_name: str = "Intelligent Grievance Redressal System"
     app_env: str = "development"
     cors_origins: list[str] = ["http://localhost:5173"]
+    grs_db_mode: str = "auto"
     database_url: str | None = None
+    sqlite_db_path: Path = ROOT_DIR / "backend" / "local_sqlite_test.db"
     dataset_dir: Path = ROOT_DIR / "data" / "synthetic"
 
     jwt_secret_key: str | None = None
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = Field(default=30, ge=5, le=1440)
+    refresh_token_expire_days: int = Field(default=7, ge=1, le=90)
+    auth_cookie_name: str = "hf_access_token"
+    refresh_cookie_name: str = "hf_refresh_token"
+    auth_cookie_samesite: str = "lax"
+    auth_cookie_secure: bool | None = None
+
+    @property
+    def effective_database_url(self) -> str | None:
+        """Resolve database URL honoring explicit GRS_DB_MODE=sqlite without touching .env."""
+        mode = (self.grs_db_mode or "auto").strip().lower()
+        if mode == "sqlite":
+            return f"sqlite:///{self.sqlite_db_path.resolve().as_posix()}"
+        return self.database_url
+
+    @property
+    def effective_auth_cookie_secure(self) -> bool:
+        if self.auth_cookie_secure is not None:
+            return self.auth_cookie_secure
+        return self.app_env.strip().lower() == "production"
 
     # Single-process abuse protection & Argon2 resource bounds (not a distributed rate limiter).
     login_rate_limit_max_attempts: int = Field(default=10, ge=1, le=1000)
@@ -81,6 +102,9 @@ class Settings(BaseSettings):
     # Phase 4.11 Citizen Communication Intelligence Delivery Provider
     communication_delivery_provider: str = Field(default="mock")
 
+    # Phase 4.17 Autonomous Officer Assignment on Submission
+    auto_assignment_on_submit: bool = Field(default=True)
+
     # Phase 4.6 Optional Langfuse Observability (disabled by default; SDK optional)
     langfuse_enabled: bool = Field(default=False)
     langfuse_public_key: str | None = Field(default=None, repr=False)
@@ -111,10 +135,13 @@ class Settings(BaseSettings):
     )
 
 
-def require_jwt_secret_key(secret_key: str | None = None) -> str:
+_UNSET = object()
+
+
+def require_jwt_secret_key(secret_key: str | None | object = _UNSET) -> str:
     """Return a validated JWT signing key or raise a configuration error."""
-    resolved = secret_key if secret_key is not None else settings.jwt_secret_key
-    if not resolved or len(resolved.strip()) < MIN_JWT_SECRET_LENGTH:
+    resolved = settings.jwt_secret_key if secret_key is _UNSET else secret_key
+    if not isinstance(resolved, str) or len(resolved.strip()) < MIN_JWT_SECRET_LENGTH:
         raise RuntimeError(
             "JWT_SECRET_KEY is not configured or is shorter than 32 characters. "
             "Set a cryptographically random JWT_SECRET_KEY in your environment or root .env file."

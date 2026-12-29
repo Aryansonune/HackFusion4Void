@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import threading
 
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
@@ -20,12 +21,29 @@ def sqlite_write_ctx(db: Session):
 
 def require_database_url(database_url: str | None = None) -> str:
     """Return a configured database URL or raise a clear configuration error."""
-    resolved = database_url or settings.database_url
+    resolved = database_url or settings.effective_database_url
     if not resolved:
         raise RuntimeError(
-            "DATABASE_URL is not configured. Set DATABASE_URL in your environment or root .env file."
+            "DATABASE_URL is not configured. Set DATABASE_URL in your environment or root .env file, "
+            "or set GRS_DB_MODE=sqlite for isolated local SQLite testing."
         )
     return resolved
+
+
+def get_database_diagnostic(database_url: str | None = None) -> dict[str, str]:
+    """Return non-sensitive active database dialect and target summary for startup diagnostics."""
+    resolved = database_url or settings.effective_database_url
+    if not resolved:
+        return {"dialect": "unconfigured", "target": "none", "db_mode": settings.grs_db_mode}
+    parsed = make_url(resolved)
+    dialect = parsed.get_backend_name()
+    if dialect == "sqlite":
+        target = parsed.database or ":memory:"
+    else:
+        host = parsed.host or "localhost"
+        port = f":{parsed.port}" if parsed.port else ""
+        target = f"{host}{port}/{parsed.database or ''}"
+    return {"dialect": dialect, "target": target, "db_mode": settings.grs_db_mode}
 
 
 def create_db_engine(database_url: str) -> Engine:
@@ -41,6 +59,7 @@ def create_db_engine(database_url: str) -> Engine:
         def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
             cursor.close()
 
         return engine

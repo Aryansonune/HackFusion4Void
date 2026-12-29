@@ -13,6 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.config import settings  # noqa: E402
 from app.db.base import Base  # noqa: E402
+from app.db.session import require_database_url  # noqa: E402
 import app.models  # noqa: F401, E402
 
 config = context.config
@@ -35,12 +36,7 @@ def include_object(_obj, name, type_, _reflected, _compare_to) -> bool:
 def get_database_url() -> str:
     """Resolve database URL from Alembic config override or application settings."""
     configured = config.get_main_option("sqlalchemy.url")
-    resolved = configured or settings.database_url
-    if not resolved:
-        raise RuntimeError(
-            "DATABASE_URL is not configured. Set DATABASE_URL in root .env or pass sqlalchemy.url."
-        )
-    return resolved
+    return require_database_url(configured or None)
 
 
 def run_migrations_offline() -> None:
