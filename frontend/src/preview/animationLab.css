@@ -1,0 +1,775 @@
+/* HackFusion 4.0 — Animation Resource Discovery & Interactive Preview
+ * Strict Pure White (#FFFFFF) + Black (#111111) + Secondary (#525252).
+ * Zero green, orange, purple, cream, gradients, glassmorphism, or decorative shadows.
+ */
+
+.alab-root {
+  min-height: 100vh;
+  background: #ffffff;
+  color: #111111;
+  font-family: var(--font-sans);
+  padding-bottom: 4rem;
+}
+
+.alab-header {
+  background: #ffffff;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.alab-header-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 1rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.alab-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.alab-subtitle {
+  margin: 0.2rem 0 0;
+  font-size: 0.88rem;
+  color: #525252;
+}
+
+.alab-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.alab-container {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+.alab-toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.alab-toc a {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #525252;
+  text-decoration: none;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid #e5e5e5;
+  border-radius: 6px;
+}
+
+.alab-toc a:hover,
+.alab-toc a:focus-visible {
+  color: #111111;
+  border-color: #111111;
+}
+
+.alab-section {
+  padding: 2.25rem 0;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.alab-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.alab-section-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.alab-source-tag {
+  font-size: 0.78rem;
+  color: #525252;
+  border: 1px solid #d4d4d4;
+  padding: 0.2rem 0.55rem;
+  border-radius: 4px;
+}
+
+.alab-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.alab-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.alab-box {
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+  padding: 1.15rem;
+  background: #ffffff;
+}
+
+.alab-box-label {
+  margin: 0 0 0.35rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #111111;
+}
+
+.alab-box-meta {
+  margin: 0 0 0.9rem;
+  font-size: 0.8rem;
+  color: #525252;
+}
+
+/* Monochrome Button Variants */
+.alab-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  align-items: center;
+}
+
+.alab-btn {
+  appearance: none;
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 0.62rem 1.15rem;
+  border-radius: 6px;
+  cursor: pointer;
+  min-height: 42px;
+  border: 1px solid #111111;
+  background: #111111;
+  color: #ffffff;
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.alab-btn.secondary {
+  background: #ffffff;
+  color: #111111;
+  border-color: #d4d4d4;
+}
+
+.alab-btn.secondary:hover {
+  border-color: #111111;
+}
+
+/* Magic UI ShimmerButton (Monochrome) */
+.alab-shimmer-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    110deg,
+    transparent 25%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 75%
+  );
+  animation: alab-shimmer 2.6s infinite;
+}
+
+@keyframes alab-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  60%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* Aceternity MovingBorder (Monochrome SVG/CSS track) */
+.alab-moving-border-wrap {
+  position: relative;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: #e5e5e5;
+  overflow: hidden;
+}
+
+.alab-moving-border-beam {
+  position: absolute;
+  width: 64px;
+  height: 64px;
+  top: -16px;
+  left: -16px;
+  background: radial-gradient(circle, #111111 0%, transparent 70%);
+  animation: alab-orbit 3s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes alab-orbit {
+  0% {
+    transform: translate(0, 0);
+  }
+  25% {
+    transform: translate(120px, 0);
+  }
+  50% {
+    transform: translate(120px, 36px);
+  }
+  75% {
+    transform: translate(0, 36px);
+  }
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+.alab-moving-border-inner {
+  position: relative;
+  z-index: 1;
+  background: #ffffff;
+  color: #111111;
+  border: none;
+  border-radius: 6px;
+  padding: 0.56rem 1.05rem;
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 40px;
+}
+
+/* Animated Floating Input */
+.alab-float-field {
+  position: relative;
+  padding-top: 0.9rem;
+}
+
+.alab-float-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: none;
+  border-bottom: 1.5px solid #d4d4d4;
+  background: #ffffff;
+  color: #111111;
+  font-family: var(--font-sans);
+  font-size: 0.92rem;
+  padding: 0.55rem 2.75rem 0.45rem 0;
+  outline: none;
+}
+
+.alab-float-label {
+  position: absolute;
+  left: 0;
+  top: 1.38rem;
+  font-size: 0.88rem;
+  color: #525252;
+  pointer-events: none;
+  transition: transform 160ms ease, font-size 160ms ease, color 160ms ease;
+}
+
+.alab-float-input:focus + .alab-float-label,
+.alab-float-input:not(:placeholder-shown) + .alab-float-label {
+  transform: translateY(-1.05rem);
+  font-size: 0.74rem;
+  color: #111111;
+  font-weight: 600;
+}
+
+.alab-float-underline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: #111111;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 200ms ease;
+}
+
+.alab-float-input:focus ~ .alab-float-underline {
+  transform: scaleX(1);
+}
+
+.alab-eye-btn {
+  position: absolute;
+  right: 0;
+  bottom: 0.35rem;
+  background: #ffffff;
+  border: 1px solid #d4d4d4;
+  border-radius: 4px;
+  color: #111111;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.2rem 0.45rem;
+  cursor: pointer;
+}
+
+.alab-field-msg {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+  color: #525252;
+}
+
+.alab-field-msg.error {
+  color: #111111;
+  font-weight: 600;
+}
+
+/* Cursor Spotlight Card */
+.alab-spotlight-card {
+  position: relative;
+  border: 1px solid #d4d4d4;
+  border-radius: 8px;
+  padding: 1.25rem;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.alab-spotlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+/* Tabs with layoutId */
+.alab-tabs {
+  display: inline-flex;
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+  padding: 0.25rem;
+  gap: 0.25rem;
+  background: #ffffff;
+}
+
+.alab-tab-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 0.45rem 0.9rem;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #525252;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.alab-tab-btn[aria-selected="true"] {
+  color: #ffffff;
+}
+
+.alab-tab-indicator {
+  position: absolute;
+  inset: 0;
+  background: #111111;
+  border-radius: 6px;
+  z-index: 0;
+}
+
+.alab-tab-label {
+  position: relative;
+  z-index: 1;
+}
+
+/* Modal */
+.alab-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 17, 17, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  z-index: 60;
+}
+
+.alab-modal-card {
+  width: 100%;
+  max-width: 440px;
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 8px;
+  padding: 1.35rem;
+}
+
+/* Scroll bounded container */
+.alab-scroll-stage {
+  display: grid;
+  grid-template-columns: 0.9fr 1.1fr;
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.alab-sticky-note {
+  position: sticky;
+  top: 1.25rem;
+  border: 1px solid #111111;
+  border-radius: 8px;
+  padding: 1.15rem;
+  background: #ffffff;
+}
+
+.alab-reduced-motion .alab-shimmer-btn::after,
+.alab-reduced-motion .alab-moving-border-beam {
+  animation: none !important;
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alab-shimmer-btn::after,
+  .alab-moving-border-beam {
+    animation: none !important;
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .alab-grid-3,
+  .alab-grid-2,
+  .alab-scroll-stage {
+    grid-template-columns: 1fr;
+  }
+  .alab-sticky-note {
+    position: static;
+  }
+}
+
+/* Expanded Animation Lab Controls */
+.alab-input-plain {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d4d4d4;
+  border-radius: 6px;
+  padding: 0.52rem 0.75rem;
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  color: #111111;
+  background: #ffffff;
+}
+
+.alab-input-plain:focus {
+  outline: 2px solid #111111;
+  outline-offset: 1px;
+  border-color: #111111;
+}
+
+.alab-menu-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 205px;
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 6px;
+  padding: 0.35rem;
+  z-index: 40;
+  display: grid;
+  gap: 0.2rem;
+}
+
+.alab-menu-item {
+  appearance: none;
+  background: #ffffff;
+  color: #111111;
+  border: none;
+  border-radius: 4px;
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.alab-menu-item:hover,
+.alab-menu-item:focus-visible {
+  background: #111111;
+  color: #ffffff;
+}
+
+/* Toggle Squash */
+.alab-switch {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 999px;
+  padding: 0.28rem 0.75rem 0.28rem 0.3rem;
+  cursor: pointer;
+  color: #111111;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.alab-switch-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #111111;
+  display: inline-block;
+  margin-right: 18px;
+}
+
+.alab-switch-text {
+  white-space: nowrap;
+}
+
+/* Slide-to-Confirm Gate */
+.alab-slide-gate {
+  border: 1px solid #d4d4d4;
+  border-radius: 6px;
+  padding: 0.75rem;
+  background: #ffffff;
+}
+
+.alab-slide-track {
+  position: relative;
+  height: 36px;
+  border: 1px solid #111111;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+}
+
+.alab-slide-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: #111111;
+  opacity: 0.14;
+  pointer-events: none;
+}
+
+.alab-slide-range {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  margin: 0;
+  cursor: pointer;
+  accent-color: #111111;
+}
+
+/* Timeline & SLA Chip */
+.alab-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.alab-tl-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: #525252;
+  padding: 0.28rem 0.55rem;
+  border: 1px solid #e5e5e5;
+  border-radius: 4px;
+}
+
+.alab-tl-step.active {
+  color: #111111;
+  border-color: #111111;
+  font-weight: 600;
+}
+
+.alab-sla-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.32rem 0.65rem;
+  border-radius: 4px;
+  border: 1px solid #111111;
+  color: #111111;
+  background: #ffffff;
+}
+
+.alab-sla-chip.breached {
+  background: #111111;
+  color: #ffffff;
+}
+
+/* Simulated Voice Pulse */
+.alab-voice-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #111111;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  margin-bottom: 0.75rem;
+}
+
+.alab-voice-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 16px;
+}
+
+.alab-voice-bars i {
+  display: block;
+  width: 3px;
+  height: 8px;
+  background: #111111;
+  animation: alab-wave 0.9s ease-in-out infinite alternate;
+}
+
+.alab-voice-bars i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.alab-voice-bars i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+.alab-voice-bars i:nth-child(4) {
+  animation-delay: 0.45s;
+}
+
+.alab-voice-bars.static i {
+  animation: none !important;
+  height: 10px;
+}
+
+@keyframes alab-wave {
+  from {
+    height: 4px;
+  }
+  to {
+    height: 16px;
+  }
+}
+
+/* Skeleton & Toast */
+.alab-skeleton-card,
+.alab-loaded-card {
+  border: 1px solid #e5e5e5;
+  border-radius: 6px;
+  padding: 0.75rem;
+}
+
+.alab-skel-line {
+  height: 12px;
+  background: #e5e5e5;
+  border-radius: 4px;
+}
+
+.alab-skel-line + .alab-skel-line {
+  margin-top: 0.45rem;
+}
+
+.alab-toast-stack {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+
+.alab-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  border: 1px solid #111111;
+  border-radius: 6px;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.82rem;
+  background: #ffffff;
+}
+
+/* Officer Queue & Accordion */
+.alab-stagger-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.alab-stagger-list li {
+  border: 1px solid #e5e5e5;
+  border-radius: 6px;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.84rem;
+}
+
+.alab-accordion-btn {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #ffffff;
+  border: none;
+  padding: 0.25rem 0;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #111111;
+  cursor: pointer;
+}
+
+.alab-rec-list {
+  margin: 0.35rem 0 0;
+  padding-left: 1.15rem;
+  font-size: 0.86rem;
+  color: #525252;
+}
+
+.alab-rec-list li + li {
+  margin-top: 0.25rem;
+}
+
+.alab-palette-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.3rem;
+}
+
+.alab-palette-item {
+  width: 100%;
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid #e5e5e5;
+  border-radius: 6px;
+  padding: 0.55rem 0.75rem;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  color: #111111;
+  cursor: pointer;
+}
+
+.alab-palette-item:hover,
+.alab-palette-item:focus-visible {
+  border-color: #111111;
+  background: #f5f5f5;
+}
