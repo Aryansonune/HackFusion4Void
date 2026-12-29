@@ -3,6 +3,8 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import timedelta
+import hashlib
+import secrets
 import threading
 from typing import Any
 import uuid
@@ -140,3 +142,13 @@ def decode_access_token(
         raise TokenValidationError("Could not validate credentials.")
 
     return payload
+
+
+def generate_refresh_token() -> str:
+    """Return a high-entropy opaque URL-safe refresh token."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw_token: str) -> str:
+    """Return the SHA-256 hex digest of an opaque refresh token for DB storage."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()

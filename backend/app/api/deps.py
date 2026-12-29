@@ -71,20 +71,34 @@ def _extract_approved_route_name(request: Request) -> str | None:
     return None
 
 
+def extract_raw_token(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = None,
+) -> str | None:
+    """Extract JWT from Authorization Bearer header first, then HttpOnly session cookie."""
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        return credentials.credentials
+    cookie_token = request.cookies.get(settings.auth_cookie_name)
+    if cookie_token and cookie_token.strip():
+        return cookie_token.strip()
+    return None
+
+
 def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
     """Validate JWT signature/expiry and verify live DB user activation, role, and token_version."""
-    # Missing bearer headers are intentionally excluded from audit_logs to prevent unauth DB flooding.
-    if credentials is None or credentials.scheme.lower() != "bearer":
+    # Missing bearer headers/cookies are intentionally excluded from audit_logs to prevent unauth DB flooding.
+    raw_token = extract_raw_token(request, credentials)
+    if not raw_token:
         raise _unauthorized_exception()
 
     try:
         secret_key = require_jwt_secret_key()
         payload = decode_access_token(
-            credentials.credentials,
+            raw_token,
             secret_key=secret_key,
             algorithm=settings.jwt_algorithm,
         )

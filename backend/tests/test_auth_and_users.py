@@ -1470,3 +1470,76 @@ def test_engine_cache_thread_safe_and_lifespan_db_free(
     finally:
         dispose_cached_engines()
     assert deps_mod._engine_cache == {}
+
+
+def test_httponly_cookie_session_restore_and_logout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Login sets an HttpOnly cookie, /me restores session without Bearer header, and /logout invalidates."""
+    db_file = tmp_path / "cookie_auth_test.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    command.upgrade(_make_alembic_config(db_url), "head")
+
+    engine = create_db_engine(db_url)
+    session_factory = create_session_factory(engine)
+    monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
+    monkeypatch.setattr(settings, "database_url", db_url)
+    reset_rate_limiters()
+    configure_argon2_concurrency(settings.argon2_max_concurrency)
+
+    def _override_get_db() -> Generator:
+        with session_factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with TestClient(app) as client:
+            reg = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "cookie.citizen@nanded.demo.invalid",
+                    "full_name": "Cookie Citizen",
+                    "password": "StrongCookiePass!123",
+                },
+            )
+            assert reg.status_code == 201, reg.text
+
+            login_resp = client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": "cookie.citizen@nanded.demo.invalid",
+                    "password": "StrongCookiePass!123",
+                },
+            )
+            assert login_resp.status_code == 200, login_resp.text
+            set_cookie = login_resp.headers.get("set-cookie", "")
+            assert f"{settings.auth_cookie_name}=" in set_cookie
+            assert "httponly" in set_cookie.lower()
+            token = login_resp.json()["access_token"]
+
+            # Session restore via cookie without Authorization header
+            me_resp = client.get("/api/v1/auth/me")
+            assert me_resp.status_code == 200, me_resp.text
+            assert me_resp.json()["email"] == "cookie.citizen@nanded.demo.invalid"
+            assert me_resp.json()["role"] == "CITIZEN"
+
+            # Explicit logout clears cookie and bumps token_version
+            logout_resp = client.post("/api/v1/auth/logout")
+            assert logout_resp.status_code == 200
+            assert logout_resp.json()["status"] == "logged_out"
+
+            # Cookie is cleared -> /me returns 401
+            assert client.get("/api/v1/auth/me").status_code == 401
+
+            # Old Bearer JWT is also rejected server-side because token_version was incremented
+            assert (
+                client.get(
+                    "/api/v1/auth/me",
+                    headers={"Authorization": f"Bearer {token}"},
+                ).status_code
+                == 401
+            )
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

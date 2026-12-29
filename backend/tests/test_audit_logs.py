@@ -149,6 +149,7 @@ def audit_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(settings, "database_url", db_url)
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
+    monkeypatch.setattr(settings, "auto_assignment_on_submit", False)
     monkeypatch.setattr(settings, "login_rate_limit_max_attempts", 100)
     monkeypatch.setattr(settings, "login_ip_rate_limit_max_attempts", 200)
     monkeypatch.setattr(settings, "register_rate_limit_max_attempts", 50)
@@ -368,7 +369,8 @@ def test_migration_0005_constraints_triggers_and_postgresql_ddl(tmp_path: Path) 
     assert isinstance(AuditLog.metadata_json.type.dialect_impl(postgresql.dialect()), JSONB)
     revisions = {rev.revision for rev in ScriptDirectory.from_config(pg_cfg).walk_revisions()}
     assert "0005_phase3_audit_logs" in revisions
-    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0016_phase413_automation"
+    assert "0016_phase413_automation" in revisions
+    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0019_phase418_refresh_tokens"
 
     # Downgrade cleanly back to 0004
     command.downgrade(cfg, "0004_phase3_lifecycle")
@@ -735,6 +737,7 @@ def test_correlation_id_security_and_unauthenticated_flood_protection(
         assert after_sub_count == initial_count + 1
 
     # 2. Missing bearer tokens and garbage JWTs produce ZERO audit rows (anti-flooding)
+    client.cookies.clear()
     for _ in range(10):
         assert client.get("/api/v1/admin/audit-logs").status_code == 401
         assert (

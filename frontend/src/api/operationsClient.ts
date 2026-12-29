@@ -1,14 +1,18 @@
+import { fetchWithAuthRefresh } from './authSession.ts'
 import { ApiClientError } from './intakeClient.ts'
 import type {
   AdminAdjudicatePayload,
+  AdminAssignPayload,
   AutomationHistoryResponse,
   AutomationProposal,
   AutomationTask,
   EditCommunicationDraftPayload,
   GenerateCommunicationPayload,
   GenerateRecommendationPayload,
+  InternalHistoryEntry,
   OfficerCommunication,
   OfficerCommunicationListResponse,
+  OfficerTransitionPayload,
   OperationalGrievanceDetail,
   OperationalGrievanceListResponse,
   ResolutionRecommendation,
@@ -51,17 +55,19 @@ async function opsRequest<T>(
   url: string,
   options: { method?: string; token: string; body?: unknown },
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${options.token}`,
-  }
+  const headers: Record<string, string> = {}
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json'
   }
-  const resp = await fetch(url, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  })
+  const resp = await fetchWithAuthRefresh(
+    url,
+    {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    },
+    options.token,
+  )
   if (!resp.ok) {
     throw new ApiClientError(await parseErrorDetail(resp), resp.status)
   }
@@ -93,6 +99,62 @@ export async function fetchDisputedGrievances(
   return opsRequest<OperationalGrievanceListResponse>(base, { token })
 }
 
+export async function fetchOperationalGrievances(
+  token: string,
+  role: 'OFFICER' | 'ADMIN',
+  statusFilter?: string,
+): Promise<OperationalGrievanceListResponse> {
+  const prefix = role === 'ADMIN' ? '/api/v1/admin/grievances' : '/api/v1/officer/grievances'
+  const params = new URLSearchParams({ limit: '50' })
+  if (statusFilter && statusFilter !== 'ALL') {
+    params.set('status', statusFilter)
+  }
+  return opsRequest<OperationalGrievanceListResponse>(`${prefix}?${params.toString()}`, { token })
+}
+
+type RawOperationalGrievanceDetail = Omit<OperationalGrievanceDetail, 'history'> & {
+  history?: InternalHistoryEntry[] | null
+  status_history?: InternalHistoryEntry[] | null
+}
+
+function normalizeOperationalGrievanceDetail(
+  raw: RawOperationalGrievanceDetail,
+): OperationalGrievanceDetail {
+  const normalizedHistory = Array.isArray(raw.status_history)
+    ? raw.status_history
+    : Array.isArray(raw.history)
+      ? raw.history
+      : []
+  return {
+    ...raw,
+    history: normalizedHistory,
+  }
+}
+
+export async function transitionOfficerGrievance(
+  token: string,
+  grievanceId: string,
+  payload: OfficerTransitionPayload,
+): Promise<OperationalGrievanceDetail> {
+  const raw = await opsRequest<RawOperationalGrievanceDetail>(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/transition`,
+    { method: 'POST', token, body: payload },
+  )
+  return normalizeOperationalGrievanceDetail(raw)
+}
+
+export async function adminAssignGrievance(
+  token: string,
+  grievanceId: string,
+  payload: AdminAssignPayload,
+): Promise<OperationalGrievanceDetail> {
+  const raw = await opsRequest<RawOperationalGrievanceDetail>(
+    `/api/v1/admin/grievances/${encodeURIComponent(grievanceId)}/assign`,
+    { method: 'POST', token, body: payload },
+  )
+  return normalizeOperationalGrievanceDetail(raw)
+}
+
 export async function fetchOperationalGrievanceDetail(
   token: string,
   role: 'OFFICER' | 'ADMIN',
@@ -102,7 +164,8 @@ export async function fetchOperationalGrievanceDetail(
     role === 'ADMIN'
       ? `/api/v1/admin/grievances/${encodeURIComponent(grievanceId)}`
       : `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}`
-  return opsRequest<OperationalGrievanceDetail>(base, { token })
+  const raw = await opsRequest<RawOperationalGrievanceDetail>(base, { token })
+  return normalizeOperationalGrievanceDetail(raw)
 }
 
 export async function adjudicateDisputedGrievance(
@@ -110,10 +173,11 @@ export async function adjudicateDisputedGrievance(
   grievanceId: string,
   payload: AdminAdjudicatePayload,
 ): Promise<OperationalGrievanceDetail> {
-  return opsRequest<OperationalGrievanceDetail>(
+  const raw = await opsRequest<RawOperationalGrievanceDetail>(
     `/api/v1/admin/grievances/${encodeURIComponent(grievanceId)}/adjudicate`,
     { method: 'POST', token, body: payload },
   )
+  return normalizeOperationalGrievanceDetail(raw)
 }
 
 export async function fetchGrievanceRecommendations(
@@ -399,4 +463,231 @@ export async function fetchObservabilitySummary(
     '/api/v1/observability/summary',
     { token },
   )
+}
+
+export interface OfficerDashboardMetrics {
+  officer_user_id: string
+  officer_email: string
+  department_id: string | null
+  assigned_total: number
+  open_count: number
+  in_progress_count: number
+  overdue_count: number
+  due_within_24h_count: number
+  due_1_to_3_days_count: number
+  later_count: number
+  resolved_count: number
+  disputed_count: number
+  priority_distribution: Record<string, number>
+  capacity_status: string
+}
+
+export interface OfficerAcknowledgmentRecord {
+  grievance_id: string
+  officer_user_id: string
+  note: string | null
+  acknowledged_at: string
+}
+
+export interface OfficerCaseNoteRecord {
+  note_id: string
+  grievance_id: string
+  officer_user_id: string
+  note_type: 'INTERNAL_NOTE' | 'CLARIFICATION_REQUEST' | 'DISPUTE_FINDING'
+  content: string
+  created_at: string
+}
+
+export interface GrievanceEvidenceRecord {
+  evidence_id: string
+  grievance_id: string
+  uploaded_by_user_id: string
+  original_filename: string
+  content_type: string
+  size_bytes: number
+  sha256: string
+  description: string | null
+  created_at: string
+}
+
+export interface OfficerHandoverReport {
+  officer_user_id: string
+  officer_email: string
+  department_id: string | null
+  generated_at: string
+  pending_count: number
+  overdue_count: number
+  items: Array<{
+    grievance_id: string
+    title: string
+    department_id: string
+    category: string
+    priority: string
+    status: string
+    sla_due_at: string
+    is_overdue: boolean
+    acknowledged: boolean
+    latest_note_excerpt: string | null
+  }>
+}
+
+export interface OfficerAiSummary {
+  grievance_id: string
+  ai_generated: boolean
+  available: boolean
+  provider: string | null
+  model_name: string | null
+  concise_summary: string
+  main_issue: string
+  important_facts: string[]
+  requested_action: string
+  missing_information: string[]
+  error_note: string | null
+}
+
+export async function fetchOfficerDashboard(token: string): Promise<OfficerDashboardMetrics> {
+  return opsRequest<OfficerDashboardMetrics>('/api/v1/officer/dashboard', { token })
+}
+
+export async function fetchOfficerHandover(token: string): Promise<OfficerHandoverReport> {
+  return opsRequest<OfficerHandoverReport>('/api/v1/officer/handover', { token })
+}
+
+export async function fetchOfficerPins(token: string): Promise<{ grievance_ids: string[] }> {
+  return opsRequest<{ grievance_ids: string[] }>('/api/v1/officer/pins', { token })
+}
+
+export async function pinOfficerGrievance(
+  token: string,
+  grievanceId: string,
+): Promise<{ grievance_ids: string[] }> {
+  return opsRequest<{ grievance_ids: string[] }>(
+    `/api/v1/officer/pins/${encodeURIComponent(grievanceId)}`,
+    { method: 'POST', token },
+  )
+}
+
+export async function unpinOfficerGrievance(
+  token: string,
+  grievanceId: string,
+): Promise<{ grievance_ids: string[] }> {
+  return opsRequest<{ grievance_ids: string[] }>(
+    `/api/v1/officer/pins/${encodeURIComponent(grievanceId)}`,
+    { method: 'DELETE', token },
+  )
+}
+
+export async function fetchGrievanceAck(
+  token: string,
+  grievanceId: string,
+): Promise<OfficerAcknowledgmentRecord | null> {
+  return opsRequest<OfficerAcknowledgmentRecord | null>(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/acknowledge`,
+    { token },
+  )
+}
+
+export async function acknowledgeGrievance(
+  token: string,
+  grievanceId: string,
+  note?: string,
+): Promise<OfficerAcknowledgmentRecord> {
+  return opsRequest<OfficerAcknowledgmentRecord>(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/acknowledge`,
+    { method: 'POST', token, body: note ? { note } : {} },
+  )
+}
+
+export async function fetchOfficerCaseNotes(
+  token: string,
+  grievanceId: string,
+): Promise<{ items: OfficerCaseNoteRecord[]; total: number }> {
+  return opsRequest<{ items: OfficerCaseNoteRecord[]; total: number }>(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/notes`,
+    { token },
+  )
+}
+
+export async function createOfficerCaseNote(
+  token: string,
+  grievanceId: string,
+  noteType: OfficerCaseNoteRecord['note_type'],
+  content: string,
+): Promise<OfficerCaseNoteRecord> {
+  return opsRequest<OfficerCaseNoteRecord>(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/notes`,
+    { method: 'POST', token, body: { note_type: noteType, content } },
+  )
+}
+
+export async function fetchGrievanceEvidence(
+  token: string,
+  grievanceId: string,
+): Promise<{ items: GrievanceEvidenceRecord[]; total: number }> {
+  return opsRequest<{ items: GrievanceEvidenceRecord[]; total: number }>(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/evidence`,
+    { token },
+  )
+}
+
+export async function uploadGrievanceEvidence(
+  token: string,
+  grievanceId: string,
+  file: File,
+  description?: string,
+): Promise<GrievanceEvidenceRecord> {
+  const form = new FormData()
+  form.append('file', file)
+  if (description?.trim()) {
+    form.append('description', description.trim())
+  }
+  const resp = await fetchWithAuthRefresh(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/evidence`,
+    { method: 'POST', body: form },
+    token,
+  )
+  if (!resp.ok) {
+    throw new ApiClientError(await parseErrorDetail(resp), resp.status)
+  }
+  return (await resp.json()) as GrievanceEvidenceRecord
+}
+
+export function evidenceDownloadUrl(grievanceId: string, evidenceId: string): string {
+  return `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/evidence/${encodeURIComponent(evidenceId)}/download`
+}
+
+export async function generateOfficerAiSummary(
+  token: string,
+  grievanceId: string,
+): Promise<OfficerAiSummary> {
+  return opsRequest<OfficerAiSummary>(
+    `/api/v1/officer/grievances/${encodeURIComponent(grievanceId)}/ai-summary`,
+    { method: 'POST', token },
+  )
+}
+
+export async function queryOfficerKnowledgeRag(
+  token: string,
+  query: string,
+  departmentId?: string,
+): Promise<{
+  retrieval_mode: string
+  insufficient_evidence: boolean
+  answer: string
+  recommended_officer_action: string
+  cited_chunk_ids: string[]
+  retrieved_evidence: Array<{ chunk_id: string; title: string; excerpt: string; score: number }>
+  historical_cases: Array<{ grievance_id: string; status: string; complaint_excerpt: string }>
+}> {
+  return opsRequest('/api/v1/knowledge/rag-query', {
+    method: 'POST',
+    token,
+    body: {
+      query,
+      department_id: departmentId,
+      top_k: 4,
+      include_historical_cases: true,
+      historical_top_k: 3,
+    },
+  })
 }

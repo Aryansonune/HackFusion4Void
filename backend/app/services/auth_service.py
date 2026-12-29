@@ -1,19 +1,23 @@
 """Authentication, password rotation, Admin bootstrap, and user-management services."""
 
+from datetime import timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import require_jwt_secret_key, settings
 from app.core.security import (
     create_access_token,
+    generate_refresh_token,
     hash_password,
+    hash_refresh_token,
     run_dummy_password_verify,
     verify_password,
 )
+from app.models.refresh_token import RefreshToken
 from app.db.session import sqlite_write_ctx, sqlite_write_lock
 from app.db.types import utc_now
 from app.models.audit_log import (
@@ -394,6 +398,15 @@ def change_user_password(
         else:
             locked_user.password_hash = new_password_hash
             locked_user.token_version = User.token_version + 1
+            now = utc_now()
+            db.execute(
+                update(RefreshToken)
+                .where(
+                    RefreshToken.user_id == locked_user.user_id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
             db.flush()
             add_success_audit(
                 db,
@@ -1000,6 +1013,29 @@ def admin_update_user(
             target.department_id = next_department_id
             target.can_handle_sensitive = next_clearance
             target.is_active = next_active
+            if any(
+                f in fields_set
+                for f in ("is_available", "jurisdiction_area", "skills_json", "is_designated_duty_officer")
+            ):
+                from app.models.autonomous_routing import OfficerRoutingProfile
+
+                prof = db.get(OfficerRoutingProfile, target.user_id)
+                if prof is None:
+                    prof = OfficerRoutingProfile(user_id=target.user_id)
+                    db.add(prof)
+                if "is_available" in fields_set and payload.is_available is not None:
+                    prof.is_available = payload.is_available
+                if "jurisdiction_area" in fields_set:
+                    prof.jurisdiction_area = (
+                        payload.jurisdiction_area.strip() if payload.jurisdiction_area else None
+                    )
+                if "skills_json" in fields_set and payload.skills_json is not None:
+                    prof.skills_json = [s.strip().lower() for s in payload.skills_json if s.strip()]
+                if (
+                    "is_designated_duty_officer" in fields_set
+                    and payload.is_designated_duty_officer is not None
+                ):
+                    prof.is_designated_duty_officer = payload.is_designated_duty_officer
             if security_state_changed:
                 target.token_version = User.token_version + 1
 
@@ -1165,3 +1201,132 @@ def bootstrap_admin_user(
         db.commit()
     db.refresh(admin)
     return admin
+
+
+def issue_refresh_token(db: Session, *, user_id: str) -> str:
+    """Persist a new hashed opaque refresh token for the authenticated user."""
+    raw_token = generate_refresh_token()
+    now = utc_now()
+    row = RefreshToken(
+        user_id=user_id,
+        token_hash=hash_refresh_token(raw_token),
+        expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+        created_at=now,
+    )
+    with sqlite_write_ctx(db):
+        db.add(row)
+        db.commit()
+    return raw_token
+
+
+def rotate_refresh_token(
+    db: Session,
+    *,
+    raw_refresh_token: str,
+) -> tuple[User, str, int, str]:
+    """Validate, rotate, and detect reuse on an opaque refresh token."""
+    token_hash = hash_refresh_token(raw_refresh_token)
+    now = utc_now()
+    failure_detail: str | None = None
+
+    with sqlite_write_ctx(db):
+        row = db.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+            .with_for_update()
+        )
+        if row is None:
+            failure_detail = "Invalid or expired refresh token."
+        elif row.revoked_at is not None:
+            # Token reuse detected: revoke all active refresh tokens for this user.
+            db.execute(
+                update(RefreshToken)
+                .where(
+                    RefreshToken.user_id == row.user_id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
+            db.commit()
+            failure_detail = "Refresh token reuse detected. Please sign in again."
+        else:
+            expires_at = (
+                row.expires_at.replace(tzinfo=timezone.utc)
+                if row.expires_at.tzinfo is None
+                else row.expires_at
+            )
+            if expires_at <= now:
+                row.revoked_at = now
+                db.commit()
+                failure_detail = "Refresh token expired. Please sign in again."
+            else:
+                user = db.scalar(
+                    select(User)
+                    .where(User.user_id == row.user_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                if user is None or not user.is_active:
+                    row.revoked_at = now
+                    db.commit()
+                    failure_detail = "Account is inactive or unavailable."
+                else:
+                    new_raw = generate_refresh_token()
+                    new_row = RefreshToken(
+                        user_id=user.user_id,
+                        token_hash=hash_refresh_token(new_raw),
+                        expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+                        created_at=now,
+                    )
+                    db.add(new_row)
+                    db.flush()
+                    row.revoked_at = now
+                    row.replaced_by_token_id = new_row.token_id
+                    access_token, expires_in = create_access_token(
+                        user_id=user.user_id,
+                        role=user.role,
+                        token_version=user.token_version,
+                        secret_key=require_jwt_secret_key(),
+                        algorithm=settings.jwt_algorithm,
+                        expires_minutes=settings.access_token_expire_minutes,
+                    )
+                    db.commit()
+                    db.refresh(user)
+                    return user, access_token, expires_in, new_raw
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=failure_detail or "Invalid or expired refresh token.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def revoke_refresh_tokens_for_user(db: Session, *, user_id: str) -> None:
+    """Revoke all active refresh tokens belonging to a user."""
+    now = utc_now()
+    with sqlite_write_ctx(db):
+        db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == user_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        db.commit()
+
+
+def revoke_refresh_token_by_raw(db: Session, *, raw_refresh_token: str) -> None:
+    """Revoke a single refresh token identified by its raw cookie value."""
+    token_hash = hash_refresh_token(raw_refresh_token)
+    now = utc_now()
+    with sqlite_write_ctx(db):
+        db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.token_hash == token_hash,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        db.commit()

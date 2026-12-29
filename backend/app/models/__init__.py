@@ -9,6 +9,16 @@ from app.models.audit_log import (
     AuditResourceType,
     AuditRetentionClass,
 )
+from app.models.autonomous_routing import (
+    AssignmentDecision,
+    AssignmentException,
+    AutonomousRoutingConfig,
+    CrossDepartmentTask,
+    ExceptionReasonCode,
+    ExceptionStatus,
+    OfficerRoutingProfile,
+    SystemNotification,
+)
 from app.models.automation import (
     ActionProposalStatus,
     AutomationActionProposal,
@@ -46,6 +56,13 @@ from app.models.grievance_assignment import (
     GrievanceAssignment,
 )
 from app.models.grievance_history import MockGrievanceHistory
+from app.models.officer_workspace import (
+    GrievanceEvidence,
+    OfficerAcknowledgment,
+    OfficerCaseNote,
+    OfficerNoteType,
+    OfficerPin,
+)
 from app.models.grievance_status_history import (
     GrievanceStatusHistory,
     HistoryActorType,
@@ -66,6 +83,7 @@ from app.models.knowledge import (
     KnowledgeEmbeddingStatus,
     KnowledgeSourceOrigin,
 )
+from app.models.refresh_token import RefreshToken
 from app.models.resolution_recommendation import (
     RecommendationStatus,
     ResolutionRecommendation,
@@ -118,7 +136,12 @@ __all__ = [
     "Grievance",
     "GrievanceAssignment",
     "GrievanceCategoryMaster",
+    "GrievanceEvidence",
     "GrievanceLanguage",
+    "OfficerAcknowledgment",
+    "OfficerCaseNote",
+    "OfficerNoteType",
+    "OfficerPin",
     "GrievancePriority",
     "GrievanceStatus",
     "GrievanceStatusHistory",
@@ -138,6 +161,7 @@ __all__ = [
     "IntakeUrgencyLevel",
     "MockGrievanceHistory",
     "RecommendationStatus",
+    "RefreshToken",
     "ResolutionActor",
     "ResolutionRecommendation",
     "SlaDispatchOutcome",
