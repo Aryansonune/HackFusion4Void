@@ -18,6 +18,9 @@ from app.models.autonomous_routing import (
     ExceptionStatus,
     OfficerRoutingProfile,
     SystemNotification,
+    TaskDependency,
+    TaskTransfer,
+    TaskTransferOutcome,
 )
 from app.models.automation import (
     ActionProposalStatus,

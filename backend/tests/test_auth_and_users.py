@@ -155,6 +155,7 @@ def test_migration_0002_users_table_and_reversible_downgrade(tmp_path: Path) -> 
             "password_hash",
             "role",
             "department_id",
+            "officer_level",
             "can_handle_sensitive",
             "is_active",
             "token_version",

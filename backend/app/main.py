@@ -13,6 +13,7 @@ from app.db.session import get_database_diagnostic
 from app.api.v1.admin_audit_logs import router as admin_audit_logs_router
 from app.api.v1.admin_grievances import router as admin_grievances_router
 from app.api.v1.admin_users import router as admin_users_router
+from app.api.v1.adversarial_guard import router as adversarial_guard_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.autonomous_routing import router as autonomous_routing_router
 from app.api.v1.automation import router as automation_router
@@ -28,6 +29,7 @@ from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.officer_grievances import router as officer_grievances_router
 from app.api.v1.recommendations import router as recommendations_router
 from app.api.v1.sla_actions import router as sla_actions_router
+from app.api.v1.task_dependencies import router as task_dependencies_router
 from app.api.v1.workflows import router as workflows_router
 from app.config import settings
 from app.core.correlation import CorrelationIdMiddleware
@@ -98,10 +100,12 @@ app.include_router(workflows_router)
 app.include_router(automation_router)
 app.include_router(evaluations_router)
 app.include_router(followups_router)
+app.include_router(adversarial_guard_router)
 app.include_router(officer_grievances_router)
 app.include_router(admin_grievances_router)
 app.include_router(admin_audit_logs_router)
 app.include_router(autonomous_routing_router)
+app.include_router(task_dependencies_router)
 
 
 @app.get("/health", tags=["health"])

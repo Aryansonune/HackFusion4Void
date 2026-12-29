@@ -1,7 +1,7 @@
 """Add silent citizen follow-up state and idempotent reminder event tables.
 
-Revision ID: 0020_silent_citizen_followups
-Revises: 0019_phase418_refresh_tokens
+Revision ID: 0021_silent_citizen_followups
+Revises: 0020_ext3_task_dependencies
 Create Date: 2026-12-30 00:52:00
 """
 
@@ -11,8 +11,8 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0020_silent_citizen_followups"
-down_revision: Union[str, Sequence[str], None] = "0019_phase418_refresh_tokens"
+revision: str = "0021_silent_citizen_followups"
+down_revision: Union[str, Sequence[str], None] = "0020_ext3_task_dependencies"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

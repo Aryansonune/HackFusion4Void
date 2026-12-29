@@ -229,8 +229,8 @@ def test_silent_citizen_sweep_reminders_urgent_flag_and_no_auto_close(ext5_env: 
         "/api/v1/grievances",
         json={
             "category_id": "C008",
-            "title": "Resolved drain waiting confirmation",
-            "complaint_text": "Blocked drain near Ardhapur Town cleared.",
+            "title": "Sanitation pickup waiting confirmation",
+            "complaint_text": "Overflowing waste bin near Ardhapur Town market awaiting pickup.",
             "input_language": "en",
             "broad_location_taluka": "Ardhapur",
             "broad_location_locality": "Ardhapur Town",
