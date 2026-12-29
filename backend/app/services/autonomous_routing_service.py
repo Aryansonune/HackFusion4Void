@@ -26,6 +26,7 @@ from app.models.grievance_assignment import AssignmentActorType, GrievanceAssign
 from app.models.grievance_status_history import GrievanceStatusHistory, HistoryActorType
 from app.models.user import User, UserRole
 from app.services.audit_service import add_success_audit
+from app.services.task_dependency_service import pick_department_owner
 
 _ELECTRICAL_HAZARD_KEYWORDS = (
     "exposed wire",
@@ -364,14 +365,34 @@ def run_autonomous_routing_for_grievance(
             )
         )
         if existing_sub is None:
+            sub_owner = pick_department_owner(
+                db,
+                department_id=issue["secondary_department_id"],
+                protected=bool(grievance.policy_sensitive or grievance.policy_identity_hiding),
+            )
             db.add(
                 CrossDepartmentTask(
                     grievance_id=grievance.grievance_id,
                     primary_department_id=final_dept_id,
                     secondary_department_id=issue["secondary_department_id"],
+                    current_department_id=issue["secondary_department_id"],
                     secondary_category_id=issue["secondary_category_id"],
+                    title=(
+                        "Coordinate with "
+                        + (
+                            getattr(
+                                db.get(DepartmentDirectory, issue["secondary_department_id"]),
+                                "department_name",
+                                None,
+                            )
+                            or issue["secondary_department_id"]
+                        )
+                    ),
                     issue_summary=issue["secondary_summary"] or "Cross-department coordination required.",
                     status="OPEN",
+                    assigned_officer_user_id=sub_owner.user_id if sub_owner else None,
+                    due_at=grievance.sla_due_at,
+                    is_required=True,
                     created_by_actor=AssignmentActorType.AI_SYSTEM.value,
                 )
             )

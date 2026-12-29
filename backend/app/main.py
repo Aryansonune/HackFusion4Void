@@ -27,6 +27,7 @@ from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.officer_grievances import router as officer_grievances_router
 from app.api.v1.recommendations import router as recommendations_router
 from app.api.v1.sla_actions import router as sla_actions_router
+from app.api.v1.task_dependencies import router as task_dependencies_router
 from app.api.v1.workflows import router as workflows_router
 from app.config import settings
 from app.core.correlation import CorrelationIdMiddleware
@@ -100,6 +101,7 @@ app.include_router(officer_grievances_router)
 app.include_router(admin_grievances_router)
 app.include_router(admin_audit_logs_router)
 app.include_router(autonomous_routing_router)
+app.include_router(task_dependencies_router)
 
 
 @app.get("/health", tags=["health"])

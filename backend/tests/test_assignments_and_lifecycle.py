@@ -3,6 +3,7 @@
 from collections.abc import Generator
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import uuid
 
 from alembic import command
@@ -243,16 +244,18 @@ def test_migration_0004_backfill_validation_downgrade_and_pg_ddl(
     session_factory = create_session_factory(engine)
     with session_factory() as db:
         ingest_datasets(db, SYNTHETIC_DATA_DIR)
-        citizen = User(
-            email="backfill.cit@example.invalid",
-            full_name="Backfill Citizen",
-            password_hash="placeholder-hash",
-            role="CITIZEN",
-            department_id=None,
-            can_handle_sensitive=False,
+        # Insert with SQL: the ORM User model now has columns that do not exist at revision 0003.
+        citizen_id = str(uuid.uuid4())
+        db.execute(
+            text(
+                "INSERT INTO users (user_id, email, full_name, password_hash, role, "
+                "department_id, can_handle_sensitive, is_active, token_version) VALUES "
+                "(:uid, 'backfill.cit@example.invalid', 'Backfill Citizen', 'placeholder-hash', "
+                "'CITIZEN', NULL, 0, 1, 1)"
+            ),
+            {"uid": citizen_id},
         )
-        db.add(citizen)
-        db.flush()
+        citizen = SimpleNamespace(user_id=citizen_id)
         created = utc_now() - timedelta(hours=3)
         g_std = Grievance(
             citizen_user_id=citizen.user_id,
@@ -362,16 +365,17 @@ def test_migration_0004_backfill_validation_downgrade_and_pg_ddl(
     bad_sf = create_session_factory(bad_engine)
     with bad_sf() as db:
         ingest_datasets(db, SYNTHETIC_DATA_DIR)
-        cit = User(
-            email="bad.cit@example.invalid",
-            full_name="Bad Backfill Citizen",
-            password_hash="placeholder-hash",
-            role="CITIZEN",
-            department_id=None,
-            can_handle_sensitive=False,
+        cit_id = str(uuid.uuid4())
+        db.execute(
+            text(
+                "INSERT INTO users (user_id, email, full_name, password_hash, role, "
+                "department_id, can_handle_sensitive, is_active, token_version) VALUES "
+                "(:uid, 'bad.cit@example.invalid', 'Bad Backfill Citizen', 'placeholder-hash', "
+                "'CITIZEN', NULL, 0, 1, 1)"
+            ),
+            {"uid": cit_id},
         )
-        db.add(cit)
-        db.flush()
+        cit = SimpleNamespace(user_id=cit_id)
         now = utc_now()
         db.add(
             Grievance(
