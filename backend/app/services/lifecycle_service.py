@@ -45,6 +45,10 @@ from app.services.audit_service import (
     add_success_audit,
     record_business_failure_audit,
 )
+from app.services.evidence_policy_validator import (
+    EvidencePolicyViolationError,
+    enforce_resolution_evidence_policy,
+)
 from app.services.grievance_service import normalize_grievance_id
 
 _ASSIGNABLE_STATUSES = {
@@ -1198,6 +1202,36 @@ def officer_transition_grievance(
                         detail=f"Cannot transition grievance from '{previous_status}' to RESOLVED.",
                     )
                 assert payload.resolution_summary is not None
+                try:
+                    enforce_resolution_evidence_policy(
+                        db,
+                        grievance_id=grievance.grievance_id,
+                        officer_user_id=live_officer.user_id,
+                        inline_internal_note=payload.internal_note,
+                    )
+                except EvidencePolicyViolationError as exc:
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                        "actor_type": AuditActorType.OFFICER,
+                        "actor_user_id": live_officer.user_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "assignment_id": active_assignment.assignment_id,
+                            "from_status": previous_status,
+                            "outcome_reason": exc.outcome_reason,
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=exc.message,
+                    ) from exc
+
                 active_assignment.is_active = False
                 active_assignment.ended_at = now
                 active_assignment.ended_by_user_id = live_officer.user_id
@@ -1527,21 +1561,38 @@ def citizen_dispute_grievance(
             grievance.status = GrievanceStatus.DISPUTED.value
             grievance.updated_at = now
 
-            db.add(
-                GrievanceStatusHistory(
-                    grievance_id=grievance.grievance_id,
-                    from_status=previous_status,
-                    to_status=GrievanceStatus.DISPUTED.value,
-                    actor_type=HistoryActorType.CITIZEN.value,
-                    actor_user_id=live_citizen.user_id,
-                    citizen_summary=payload.reason,
-                    internal_note=None,
-                    outcome_summary=None,
-                    outcome_actor=None,
-                    outcome_at=None,
-                    created_at=now,
-                )
+            dispute_history = GrievanceStatusHistory(
+                grievance_id=grievance.grievance_id,
+                from_status=previous_status,
+                to_status=GrievanceStatus.DISPUTED.value,
+                actor_type=HistoryActorType.CITIZEN.value,
+                actor_user_id=live_citizen.user_id,
+                citizen_summary=payload.reason,
+                internal_note=None,
+                outcome_summary=None,
+                outcome_actor=None,
+                outcome_at=None,
+                created_at=now,
             )
+            db.add(dispute_history)
+            db.flush()
+
+            from app.services.escalation_timer_service import (
+                EscalationTriggerType,
+                advance_escalation_level,
+            )
+
+            advance_escalation_level(
+                db,
+                grievance_id=grievance.grievance_id,
+                trigger_type=EscalationTriggerType.DISPUTE,
+                trigger_id=f"dispute:{grievance.grievance_id}:{dispute_history.history_id}",
+                actor_user_id=None,
+                actor_type=AuditActorType.SYSTEM,
+                now_utc=now,
+                commit=False,
+            )
+
             add_success_audit(
                 db,
                 action=AuditAction.GRIEVANCE_DISPUTED,
