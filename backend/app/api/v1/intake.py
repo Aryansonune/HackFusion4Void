@@ -376,3 +376,58 @@ async def upload_citizen_grievance_evidence_endpoint(
         uploaded_count=len(uploaded_items),
         items=uploaded_items,
     )
+
+
+@router.get("/active-schema")
+def get_active_intake_schema_endpoint(
+    _current_user: User = Depends(require_roles(UserRole.CITIZEN, UserRole.OFFICER, UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return the currently active policy version's field definitions and category requirements."""
+    from sqlalchemy import select
+    from app.models.policy_version import PolicyCategory
+    from app.services.active_policy_resolver import (
+        ActivePolicyNotFoundError,
+        get_active_policy_version,
+        list_active_fields,
+    )
+
+    try:
+        active_ver = get_active_policy_version(db)
+    except ActivePolicyNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    fields = list_active_fields(db, version=active_ver)
+    categories = list(
+        db.scalars(
+            select(PolicyCategory)
+            .where(PolicyCategory.policy_version_id == active_ver.version_id)
+            .order_by(PolicyCategory.category_id.asc())
+        ).all()
+    )
+    return {
+        "version_code": active_ver.version_code,
+        "fields": [
+            {
+                "field_id": f.field_id,
+                "prompt": f.prompt,
+                "type": f.field_type,
+                "constraint": f.constraint_expr,
+            }
+            for f in fields
+        ],
+        "categories": [
+            {
+                "category_id": c.category_id,
+                "responsible_department_id": c.responsible_department_id,
+                "sla_days": c.sla_days,
+                "required_fields": [rf.strip() for rf in (c.required_fields or "").split("|") if rf.strip()],
+                "evidence_mode": c.evidence_mode,
+                "escalation_hours": c.escalation_hours,
+            }
+            for c in categories
+        ],
+    }

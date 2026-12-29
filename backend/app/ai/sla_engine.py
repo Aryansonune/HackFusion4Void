@@ -126,3 +126,25 @@ def calculate_sla_status(
         risk_level=risk_level,
         recommended_action=_ADVISORY_ACTIONS[risk_level],
     )
+
+
+def calculate_grievance_sla_status(
+    db,
+    grievance,
+    *,
+    now_utc: datetime | None = None,
+) -> SlaAssessment:
+    """Evaluate SLA using effective reconciled GrievancePolicyState when present, else legacy snapshot."""
+    from app.models.policy_version import GrievancePolicyState
+
+    policy_state = db.get(GrievancePolicyState, grievance.grievance_id)
+    due_at = policy_state.effective_sla_due_at if policy_state is not None else grievance.sla_due_at
+    sla_days = (
+        policy_state.effective_sla_days if policy_state is not None else grievance.policy_sla_days
+    )
+    return calculate_sla_status(
+        created_at=grievance.created_at,
+        sla_due_at=due_at,
+        policy_sla_days=sla_days,
+        now_utc=now_utc,
+    )

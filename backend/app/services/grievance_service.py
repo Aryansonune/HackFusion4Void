@@ -24,14 +24,23 @@ from app.models.grievance_status_history import (
     GrievanceStatusHistory,
     HistoryActorType,
 )
+from app.models.policy_version import GrievancePolicyState, PolicyCategory
 from app.models.user import User
 from app.schemas.grievance import GrievanceCreateRequest
+from app.services.active_policy_resolver import (
+    ActivePolicyNotFoundError,
+    EffectiveCategoryResolution,
+    PolicyCategoryResolutionError,
+    get_active_policy_version,
+    resolve_effective_policy_for_category,
+)
 from app.services.audit_service import add_success_audit, record_business_failure_audit
 from app.services.category_policy import (
     CategoryNotFoundError,
     CategoryPolicy,
     get_category_policy,
 )
+from app.services.policy_field_validator import validate_answers_against_active_policy
 
 MAX_IDEMPOTENCY_KEY_LENGTH = 128
 MAX_GRIEVANCE_ID_LENGTH = 36
@@ -99,6 +108,8 @@ def compute_grievance_request_hash(payload: GrievanceCreateRequest) -> str:
         "broad_location_locality": payload.broad_location_locality,
         "confirm_submission": payload.confirm_submission,
     }
+    if payload.answers_json:
+        canonical["answers_json"] = payload.answers_json
     encoded = json.dumps(
         canonical,
         sort_keys=True,
@@ -255,13 +266,16 @@ def stage_grievance_submission_in_tx(
             return existing, True, None
         raise _idempotency_conflict_failure(citizen_id)
 
+    effective_resolution: EffectiveCategoryResolution | None = None
+    normalized_answers: dict[str, Any] = {}
+
     try:
-        policy = get_category_policy(db, payload.category_id)
-    except CategoryNotFoundError as exc:
+        active_ver = get_active_policy_version(db)
+    except ActivePolicyNotFoundError as exc:
         raise DeferredGrievanceFailure(
             http_exc=HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Unknown category_id '{payload.category_id}'.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="No active policy snapshot is configured.",
             ),
             audit_kwargs={
                 "action": AuditAction.GRIEVANCE_SUBMITTED,
@@ -272,10 +286,133 @@ def stage_grievance_submission_in_tx(
                 "outcome": AuditOutcome.FAILURE,
                 "metadata": {
                     "input_language": payload.input_language.value,
-                    "outcome_reason": "unknown_category",
+                    "outcome_reason": "missing_active_policy",
                 },
             },
         ) from exc
+
+    has_policy_categories = (
+        db.scalar(
+            select(PolicyCategory.id)
+            .where(PolicyCategory.policy_version_id == active_ver.version_id)
+            .limit(1)
+        )
+        is not None
+    )
+
+    if has_policy_categories:
+        try:
+            effective_resolution = resolve_effective_policy_for_category(
+                db,
+                category_id=payload.category_id,
+                taluka=payload.broad_location_taluka,
+                version=active_ver,
+            )
+        except PolicyCategoryResolutionError as exc:
+            raise DeferredGrievanceFailure(
+                http_exc=HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Unknown category_id '{payload.category_id}'.",
+                ),
+                audit_kwargs={
+                    "action": AuditAction.GRIEVANCE_SUBMITTED,
+                    "actor_type": AuditActorType.CITIZEN,
+                    "actor_user_id": citizen_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": None,
+                    "outcome": AuditOutcome.FAILURE,
+                    "metadata": {
+                        "input_language": payload.input_language.value,
+                        "outcome_reason": "unknown_category",
+                    },
+                },
+            ) from exc
+
+        field_validation = validate_answers_against_active_policy(
+            db,
+            version=active_ver,
+            resolution=effective_resolution,
+            raw_answers=payload.answers_json,
+        )
+        if not field_validation.valid:
+            raise DeferredGrievanceFailure(
+                http_exc=HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail={
+                        "message": "Dynamic policy field validation failed.",
+                        "policy_version": active_ver.version_code,
+                        "missing_fields": field_validation.missing_fields,
+                        "field_errors": [
+                            {
+                                "field_id": err.field_id,
+                                "prompt": err.prompt,
+                                "error_code": err.error_code,
+                                "message": err.message,
+                            }
+                            for err in field_validation.errors
+                        ],
+                    },
+                ),
+                audit_kwargs={
+                    "action": AuditAction.GRIEVANCE_SUBMITTED,
+                    "actor_type": AuditActorType.CITIZEN,
+                    "actor_user_id": citizen_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": None,
+                    "outcome": AuditOutcome.FAILURE,
+                    "metadata": {
+                        "category_id": effective_resolution.category_id,
+                        "department_id": effective_resolution.department_id,
+                        "input_language": payload.input_language.value,
+                        "outcome_reason": "policy_field_validation_failed",
+                    },
+                },
+            )
+        normalized_answers = field_validation.normalized_answers
+        routing_mode = (
+            "HUMAN_REVIEW_REQUIRED"
+            if effective_resolution.requires_human_review
+            else "STANDARD_ELIGIBLE"
+        )
+        policy = CategoryPolicy(
+            category_id=effective_resolution.category_id,
+            category=effective_resolution.category,
+            subcategory=effective_resolution.subcategory,
+            responsible_department_id=effective_resolution.department_id,
+            responsible_department=effective_resolution.department_name,
+            default_assignee=effective_resolution.default_assignee,
+            sla_days=effective_resolution.sla_days,
+            sensitive=effective_resolution.sensitive,
+            identity_hiding=effective_resolution.identity_hiding,
+            default_priority=effective_resolution.default_priority,
+            auto_resolution_allowed=effective_resolution.auto_resolution_allowed,
+            policy_note=f"Policy {active_ver.version_code}",
+            requires_human_review=effective_resolution.requires_human_review,
+            auto_close_allowed=effective_resolution.auto_close_allowed,
+            routing_mode=routing_mode,
+        )
+    else:
+        try:
+            policy = get_category_policy(db, payload.category_id)
+        except CategoryNotFoundError as exc:
+            raise DeferredGrievanceFailure(
+                http_exc=HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Unknown category_id '{payload.category_id}'.",
+                ),
+                audit_kwargs={
+                    "action": AuditAction.GRIEVANCE_SUBMITTED,
+                    "actor_type": AuditActorType.CITIZEN,
+                    "actor_user_id": citizen_id,
+                    "resource_type": AuditResourceType.GRIEVANCE,
+                    "resource_id": None,
+                    "outcome": AuditOutcome.FAILURE,
+                    "metadata": {
+                        "input_language": payload.input_language.value,
+                        "outcome_reason": "unknown_category",
+                    },
+                },
+            ) from exc
 
     if policy_capture is not None:
         policy_capture.append(policy)
@@ -328,6 +465,24 @@ def stage_grievance_submission_in_tx(
 
     db.add(grievance)
     db.flush()
+    if effective_resolution is not None:
+        db.add(
+            GrievancePolicyState(
+                grievance_id=grievance.grievance_id,
+                effective_policy_version_id=effective_resolution.version_id,
+                effective_policy_version_code=effective_resolution.version_code,
+                effective_department_id=effective_resolution.department_id,
+                effective_sla_days=effective_resolution.sla_days,
+                effective_sla_due_at=sla_due_at,
+                effective_requires_human_review=effective_resolution.requires_human_review,
+                effective_evidence_mode=effective_resolution.evidence_mode,
+                effective_escalation_hours=effective_resolution.escalation_hours,
+                missing_required_fields_json=[],
+                answers_json=normalized_answers,
+                reconciled_at=submitted_at,
+                updated_at=submitted_at,
+            )
+        )
     initial_summary = (
         "Grievance submitted and routed for human review."
         if initial_status == GrievanceStatus.UNDER_HUMAN_REVIEW

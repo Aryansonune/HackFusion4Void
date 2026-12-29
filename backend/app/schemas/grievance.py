@@ -1,6 +1,7 @@
 """Pydantic request and Citizen-safe response schemas for Increment 3 grievances."""
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
@@ -24,6 +25,7 @@ class GrievanceCreateRequest(BaseModel):
     broad_location_taluka: str = Field(min_length=2, max_length=128)
     broad_location_locality: str = Field(min_length=2, max_length=128)
     confirm_submission: StrictBool
+    answers_json: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("category_id")
     @classmethod
@@ -109,6 +111,24 @@ class GrievanceCitizenResponse(BaseModel):
     resolution_summary: str | None
     resolved_at: datetime | None
     closed_at: datetime | None
+    policy_state: "CitizenPolicyFollowUpStateResponse | None" = None
+    sla: "CitizenSlaSummaryResponse | None" = None
+
+
+class CitizenSlaSummaryResponse(BaseModel):
+    """Citizen-safe SLA projection derived from effective policy snapshot or legacy fallback."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sla_due_at: datetime
+    sla_days: int
+    elapsed_hours: float
+    remaining_hours: float
+    utilization_ratio: float
+    risk_level: str
+    is_overdue: bool
+    based_on_policy_snapshot: bool
+    policy_version_code: str | None = None
 
 
 class GrievanceListResponse(BaseModel):
@@ -118,3 +138,48 @@ class GrievanceListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class PolicyFieldPromptItem(BaseModel):
+    """Citizen-safe field definition for missing required follow-up questions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field_id: str
+    prompt: str
+    type: str
+    constraint: str = ""
+
+
+class CitizenPolicyFollowUpStateResponse(BaseModel):
+    """Citizen-safe effective policy state and remaining required follow-up fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    effective_policy_version_code: str
+    effective_department_id: str
+    effective_sla_days: int
+    effective_sla_due_at: datetime
+    missing_required_fields: list[PolicyFieldPromptItem] = Field(default_factory=list)
+    answers_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class CitizenFollowUpRequest(BaseModel):
+    """Partial or complete follow-up answers for a grievance's stored policy version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answers_json: dict[str, Any] = Field(min_length=1)
+
+
+class CitizenFollowUpResponse(BaseModel):
+    """Result of submitting follow-up answers for an open grievance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    grievance_id: str
+    effective_policy_version_code: str
+    missing_required_fields: list[PolicyFieldPromptItem] = Field(default_factory=list)
+    answers_json: dict[str, Any] = Field(default_factory=dict)
+    completed: bool
+    idempotent_replay: bool = False
