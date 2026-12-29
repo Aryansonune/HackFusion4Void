@@ -22,6 +22,7 @@ import {
   GrievanceRoutingInspector,
   WardHotspotAndExceptionsPanel,
 } from '../routing/AutonomousRoutingWidgets.tsx'
+import { TaskDependencyPanel } from '../routing/TaskDependencyPanel.tsx'
 import { exportCsv, formatIsoDate, isSensitiveField, ragStatus, safeText, type AdminMainSection } from './adminUtils.ts'
 import { NavIcon } from './adminIcons.tsx'
 import './admin.css'
@@ -731,6 +732,14 @@ export function AdminPortal({
                       void loadAll(true)
                       void openGrievanceDetail(String(drawerRecord.grievance_id))
                     }}
+                  />
+                )}
+                {Boolean(drawerRecord.grievance_id) && (
+                  <TaskDependencyPanel
+                    token={token}
+                    grievanceId={String(drawerRecord.grievance_id)}
+                    role="ADMIN"
+                    onChanged={() => void loadAll(true)}
                   />
                 )}
               </>

@@ -10,6 +10,7 @@ import {
 import type { CitizenDictionary } from '../../i18n/citizenStrings.ts'
 import type { CitizenGrievanceDetail, CitizenHistoryEntry } from '../../types/intake.ts'
 import type { CitizenCommunicationPublic, CitizenGrievanceSummary } from '../../types/operations.ts'
+import { CitizenTaskProgress } from './CitizenTaskProgress.tsx'
 import './tracking.css'
 
 /* [English, Hindi, Marathi] */
@@ -454,6 +455,8 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
                 )}
               </div>
             </header>
+
+            <CitizenTaskProgress token={token} grievanceId={openId} lang={lang} />
 
             {/* Alternating Vertical Glowing Timeline */}
             <div className="trk-card">
