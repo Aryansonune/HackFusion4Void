@@ -40,7 +40,11 @@ from app.ai.rag_ingestion import (
     validate_content_format,
     validate_source_key,
 )
-from app.ai.rag_retrieval import detect_pgvector_status, retrieve_knowledge_chunks
+from app.ai.rag_retrieval import (
+    detect_pgvector_status,
+    retrieve_historical_cases,
+    retrieve_knowledge_chunks,
+)
 from app.config import settings
 from app.core.correlation import get_correlation_id
 from app.db.types import utc_now
@@ -325,12 +329,26 @@ def search_knowledge_base(
         top_k=payload.top_k,
         min_relevance_score=payload.min_relevance_score,
     )
+    historical_cases = (
+        retrieve_historical_cases(
+            db,
+            user=user,
+            query_text=payload.query,
+            department_id=payload.department_id,
+            category_id=payload.category_id,
+            top_k=payload.historical_top_k,
+            min_relevance_score=payload.min_relevance_score,
+        )
+        if payload.include_historical_cases and payload.historical_top_k > 0
+        else []
+    )
     return KnowledgeSearchResponse(
         retrieval_mode=mode,
         semantic_retrieval_available=(mode == "HYBRID_PGVECTOR"),
         insufficient_evidence=insufficient,
         conflicting_evidence=conflicting,
         hits=hits,
+        historical_cases=historical_cases,
     )
 
 
@@ -354,6 +372,19 @@ def execute_rag_query(
         include_superseded=payload.include_superseded,
         top_k=payload.top_k,
         min_relevance_score=payload.min_relevance_score,
+    )
+    historical_cases = (
+        retrieve_historical_cases(
+            db,
+            user=user,
+            query_text=payload.query,
+            department_id=payload.department_id,
+            category_id=payload.category_id,
+            top_k=payload.historical_top_k,
+            min_relevance_score=payload.min_relevance_score,
+        )
+        if payload.include_historical_cases and payload.historical_top_k > 0
+        else []
     )
     db.rollback()
 
@@ -394,6 +425,7 @@ def execute_rag_query(
             invalid_citations_rejected=0,
             conflicting_evidence_notes=[],
             retrieved_evidence=[],
+            historical_cases=historical_cases,
         )
 
     evidence_text = "\n\n".join(
@@ -402,6 +434,15 @@ def execute_rag_query(
         f"Excerpt: {h.excerpt}"
         for h in hits
     )
+    if historical_cases:
+        hist_block = "\n\n".join(
+            f"[HISTORICAL_CASE grievance_id={hc.grievance_id} | category={hc.category} | "
+            f"status={hc.status} | sla_days={hc.sla_days} | origin={hc.data_origin}]\n"
+            f"Complaint: {hc.complaint_excerpt}\n"
+            f"Resolution: {hc.resolution_excerpt or 'N/A'}"
+            for hc in historical_cases
+        )
+        evidence_text = f"{evidence_text}\n\n{hist_block}"
     redacted_q = redact_grievance_text(payload.query, policy_sensitive=False, policy_identity_hiding=False)
     redacted_evidence = redact_grievance_text(
         evidence_text,
@@ -468,6 +509,7 @@ def execute_rag_query(
             invalid_citations_rejected=0,
             conflicting_evidence_notes=[],
             retrieved_evidence=hits,
+            historical_cases=historical_cases,
         )
 
     # Strict citation verification: NEVER allow fabricated chunk IDs through
@@ -534,6 +576,7 @@ def execute_rag_query(
         invalid_citations_rejected=invalid_count,
         conflicting_evidence_notes=conflict_notes,
         retrieved_evidence=hits,
+        historical_cases=historical_cases,
     )
 
 

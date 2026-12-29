@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.ai.rag_contracts import RetrievalMode, RetrievedChunkEvidence
+from app.ai.rag_contracts import HistoricalCaseEvidence, RetrievalMode, RetrievedChunkEvidence
 from app.models.knowledge import (
     KnowledgeAccessScope,
     KnowledgeDocumentStatus,
@@ -91,6 +91,8 @@ class KnowledgeSearchRequest(BaseModel):
     include_superseded: bool = False
     top_k: int = Field(default=5, ge=1, le=20)
     min_relevance_score: float = Field(default=0.15, ge=0.0, le=1.0)
+    include_historical_cases: bool = True
+    historical_top_k: int = Field(default=3, ge=0, le=10)
 
     @field_validator("query")
     @classmethod
@@ -104,6 +106,7 @@ class KnowledgeSearchResponse(BaseModel):
     insufficient_evidence: bool
     conflicting_evidence: bool
     hits: list[RetrievedChunkEvidence]
+    historical_cases: list[HistoricalCaseEvidence] = Field(default_factory=list)
 
 
 class RagQueryRequest(KnowledgeSearchRequest):
@@ -122,6 +125,7 @@ class RagQueryResponse(BaseModel):
     invalid_citations_rejected: int
     conflicting_evidence_notes: list[str]
     retrieved_evidence: list[RetrievedChunkEvidence]
+    historical_cases: list[HistoricalCaseEvidence] = Field(default_factory=list)
 
 
 class KnowledgeDiagnosticsResponse(BaseModel):

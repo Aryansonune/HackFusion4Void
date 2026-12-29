@@ -28,7 +28,7 @@ from app.ai import (
 )
 from app.ai.embedding_service import EmbeddingService
 from app.ai.rag_contracts import RetrievedChunkEvidence
-from app.ai.rag_retrieval import retrieve_knowledge_chunks
+from app.ai.rag_retrieval import retrieve_historical_cases, retrieve_knowledge_chunks
 from app.ai.recommendation_audit import (
     AI_RECOMMENDATION_ACCESS_DENIED_ACTION,
     AI_RECOMMENDATION_CITATION_FAILED_ACTION,
@@ -437,6 +437,15 @@ def generate_resolution_recommendation(
         min_relevance_score=payload.min_relevance_score,
         embedding_service=embedding_service,
     )
+    historical_cases = retrieve_historical_cases(
+        db,
+        user=user,
+        query_text=query_text,
+        department_id=ctx.department_id if user.role == UserRole.OFFICER.value else None,
+        category_id=ctx.category_id,
+        top_k=3,
+        min_relevance_score=payload.min_relevance_score,
+    )
     # Release any read transaction locks prior to outbound LLM invocation.
     db.rollback()
 
@@ -449,6 +458,11 @@ def generate_resolution_recommendation(
     if ctx.authorized_duplicates:
         baseline_facts.append(
             f"{len(ctx.authorized_duplicates)} authorized duplicate link(s) exist."
+        )
+    if historical_cases:
+        baseline_facts.append(
+            f"Retrieved {len(historical_cases)} similar synthetic historical case(s) for officer reference "
+            f"(top match: {historical_cases[0].grievance_id}, status={historical_cases[0].status})."
         )
 
     initial_status = (
@@ -482,6 +496,15 @@ def generate_resolution_recommendation(
             f"Excerpt: {h.excerpt}"
             for h in hits
         )
+        if historical_cases:
+            hist_block = "\n\n".join(
+                f"[HISTORICAL_CASE grievance_id={hc.grievance_id} | category={hc.category} | "
+                f"status={hc.status} | sla_days={hc.sla_days} | origin={hc.data_origin}]\n"
+                f"Complaint: {hc.complaint_excerpt}\n"
+                f"Resolution: {hc.resolution_excerpt or 'N/A'}"
+                for hc in historical_cases
+            )
+            evidence_text = f"{evidence_text}\n\n{hist_block}"
         redacted_evidence = redact_grievance_text(
             evidence_text,
             policy_sensitive=ctx.policy_sensitive,

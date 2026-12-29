@@ -62,3 +62,26 @@ class RetrievedChunkEvidence(BaseModel):
     excerpt: str
     score: float = Field(ge=0.0)
     retrieval_source: Literal["KEYWORD_FTS", "KEYWORD_LEXICAL", "VECTOR_PGVECTOR", "HYBRID_RRF"]
+
+
+class HistoricalCaseEvidence(BaseModel):
+    """RBAC-scoped, PII-redacted similar historical grievance retrieved from case memory."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    grievance_id: str
+    category_id: str
+    category: str
+    subcategory: str
+    department_id: str
+    broad_location_taluka: str
+    broad_location_locality: str
+    status: str
+    priority: str
+    sla_days: int
+    resolution_actor: str
+    data_origin: str
+    complaint_excerpt: str
+    resolution_excerpt: str | None = None
+    score: float = Field(ge=0.0)
+    retrieval_source: Literal["HISTORICAL_FTS", "HISTORICAL_LEXICAL"]

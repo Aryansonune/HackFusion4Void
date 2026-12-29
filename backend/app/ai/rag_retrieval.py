@@ -18,9 +18,11 @@ from app.ai.embedding_service import (
     EmbeddingService,
     get_embedding_service,
 )
-from app.ai.rag_contracts import RetrievalMode, RetrievedChunkEvidence
+from app.ai.rag_contracts import HistoricalCaseEvidence, RetrievalMode, RetrievedChunkEvidence
 from app.ai.rag_ingestion import DEFAULT_CHUNK_SIZE_CHARS
+from app.ai.redaction import redact_grievance_text
 from app.db.types import utc_now
+from app.models.grievance_history import MockGrievanceHistory
 from app.models.knowledge import (
     KnowledgeAccessScope,
     KnowledgeChunk,
@@ -158,64 +160,21 @@ def _apply_rbac_scope_filter(stmt, *, user: User):
     return stmt.where(KnowledgeDocument.access_scope == KnowledgeAccessScope.PUBLIC_CITIZEN.value)
 
 
-def retrieve_knowledge_chunks(
+# Placeholder removed — replaced by _run_scoped_retrieval + retrieve_knowledge_chunks above
+
+def _run_scoped_retrieval(
     db: Session,
     *,
-    user: User,
+    stmt,
     query_text: str,
-    department_id: str | None = None,
-    category_id: str | None = None,
-    include_superseded: bool = False,
-    top_k: int = 5,
-    min_relevance_score: float = 0.15,
-    as_of_date: date | None = None,
-    embedding_service: EmbeddingService | None = None,
+    query_tokens: list[str],
+    dialect: str,
+    effective_mode: RetrievalMode,
+    top_k: int,
+    min_relevance_score: float,
+    embedding_service: EmbeddingService | None,
 ) -> tuple[list[RetrievedChunkEvidence], RetrievalMode, bool, bool]:
-    """Retrieve RBAC-scoped policy chunks using True Hybrid RAG (PostgreSQL) or keyword fallback.
-
-    Returns ``(hits, retrieval_mode, insufficient_evidence, conflicting_evidence)``.
-    """
-    _py_ok, _srv_ok, _db_ok, mode = detect_pgvector_status(db)
-    effective_mode: RetrievalMode = mode
-    dialect = db.get_bind().dialect.name
-
-    stmt = (
-        select(KnowledgeChunk, KnowledgeDocument)
-        .join(KnowledgeDocument, KnowledgeChunk.document_id == KnowledgeDocument.document_id)
-    )
-    stmt = _apply_rbac_scope_filter(stmt, user=user)
-
-    if include_superseded and user.role == UserRole.ADMIN.value:
-        stmt = stmt.where(
-            KnowledgeDocument.status.in_(
-                [KnowledgeDocumentStatus.ACTIVE.value, KnowledgeDocumentStatus.SUPERSEDED.value]
-            )
-        )
-    else:
-        stmt = stmt.where(KnowledgeDocument.status == KnowledgeDocumentStatus.ACTIVE.value)
-
-    # Enforce policy validity window consistently across SQLite and PostgreSQL.
-    ref_date = as_of_date if as_of_date is not None else utc_now().date()
-    stmt = stmt.where(
-        or_(
-            KnowledgeDocument.effective_date.is_(None),
-            KnowledgeDocument.effective_date <= ref_date,
-        ),
-        or_(
-            KnowledgeDocument.expiry_date.is_(None),
-            KnowledgeDocument.expiry_date >= ref_date,
-        ),
-    )
-
-    if department_id:
-        stmt = stmt.where(KnowledgeDocument.department_id == department_id)
-    if category_id:
-        stmt = stmt.where(KnowledgeDocument.category_id == category_id)
-
-    query_tokens = tokenize_query(query_text)
-    if not query_tokens:
-        return [], effective_mode, True, False
-
+    """Execute hybrid (PostgreSQL) or lexical (SQLite/fallback) retrieval for one scoped query."""
     candidate_k = max(top_k * 2, 10)
 
     # Branch 1: True Hybrid RAG on PostgreSQL when pgvector and embeddings are available
@@ -380,3 +339,222 @@ def retrieve_knowledge_chunks(
     conflicting_evidence = any(len(vers) > 1 for vers in versions_by_key.values())
 
     return hits, effective_mode, insufficient_evidence, conflicting_evidence
+
+
+def retrieve_knowledge_chunks(
+    db: Session,
+    *,
+    user: User,
+    query_text: str,
+    department_id: str | None = None,
+    category_id: str | None = None,
+    include_superseded: bool = False,
+    top_k: int = 5,
+    min_relevance_score: float = 0.15,
+    as_of_date: date | None = None,
+    embedding_service: EmbeddingService | None = None,
+) -> tuple[list[RetrievedChunkEvidence], RetrievalMode, bool, bool]:
+    """Retrieve RBAC-scoped policy chunks using hierarchical metadata matching.
+
+    Hierarchy when department/category filters are given:
+    1. Exact department_id + exact category_id
+    2. Exact department_id + department-wide SOP (category_id IS NULL)
+    3. Authorized general cross-department policies (department_id IS NULL AND category_id IS NULL)
+    """
+    _py_ok, _srv_ok, _db_ok, mode = detect_pgvector_status(db)
+    effective_mode: RetrievalMode = mode
+    dialect = db.get_bind().dialect.name
+
+    base_stmt = (
+        select(KnowledgeChunk, KnowledgeDocument)
+        .join(KnowledgeDocument, KnowledgeChunk.document_id == KnowledgeDocument.document_id)
+    )
+    base_stmt = _apply_rbac_scope_filter(base_stmt, user=user)
+
+    if include_superseded and user.role == UserRole.ADMIN.value:
+        base_stmt = base_stmt.where(
+            KnowledgeDocument.status.in_(
+                [KnowledgeDocumentStatus.ACTIVE.value, KnowledgeDocumentStatus.SUPERSEDED.value]
+            )
+        )
+    else:
+        base_stmt = base_stmt.where(KnowledgeDocument.status == KnowledgeDocumentStatus.ACTIVE.value)
+
+    ref_date = as_of_date if as_of_date is not None else utc_now().date()
+    base_stmt = base_stmt.where(
+        or_(
+            KnowledgeDocument.effective_date.is_(None),
+            KnowledgeDocument.effective_date <= ref_date,
+        ),
+        or_(
+            KnowledgeDocument.expiry_date.is_(None),
+            KnowledgeDocument.expiry_date >= ref_date,
+        ),
+    )
+
+    query_tokens = tokenize_query(query_text)
+    if not query_tokens:
+        return [], effective_mode, True, False
+
+    tiers: list[tuple[str | None, str | None, bool, bool]] = []
+    if department_id and category_id:
+        tiers.append((department_id, category_id, False, False))
+        tiers.append((department_id, None, False, True))
+        tiers.append((None, None, True, True))
+    elif department_id:
+        tiers.append((department_id, None, False, False))
+        tiers.append((None, None, True, True))
+    elif category_id:
+        tiers.append((None, category_id, False, False))
+        tiers.append((None, None, True, True))
+    else:
+        tiers.append((None, None, False, False))
+
+    last_mode = effective_mode
+    for dept_val, cat_val, require_dept_null, require_cat_null in tiers:
+        tier_stmt = base_stmt
+        if dept_val is not None:
+            tier_stmt = tier_stmt.where(KnowledgeDocument.department_id == dept_val)
+        elif require_dept_null:
+            tier_stmt = tier_stmt.where(KnowledgeDocument.department_id.is_(None))
+        if cat_val is not None:
+            tier_stmt = tier_stmt.where(KnowledgeDocument.category_id == cat_val)
+        elif require_cat_null:
+            tier_stmt = tier_stmt.where(KnowledgeDocument.category_id.is_(None))
+
+        hits, tier_mode, insufficient, conflicting = _run_scoped_retrieval(
+            db,
+            stmt=tier_stmt,
+            query_text=query_text,
+            query_tokens=query_tokens,
+            dialect=dialect,
+            effective_mode=effective_mode,
+            top_k=top_k,
+            min_relevance_score=min_relevance_score,
+            embedding_service=embedding_service,
+        )
+        last_mode = tier_mode
+        if hits and not insufficient:
+            return hits, tier_mode, False, conflicting
+
+    return [], last_mode, True, False
+
+
+def retrieve_historical_cases(
+    db: Session,
+    *,
+    user: User,
+    query_text: str,
+    department_id: str | None = None,
+    category_id: str | None = None,
+    top_k: int = 3,
+    min_relevance_score: float = 0.15,
+) -> list[HistoricalCaseEvidence]:
+    """Retrieve RBAC-scoped, PII-redacted historical grievance cases from MockGrievanceHistory.
+
+    Access rules:
+    - CITIZEN: returns [] (historical cases are internal officer/admin memory only).
+    - OFFICER: scoped to own department_id (when set) and excludes sensitive/identity_hiding cases.
+    - ADMIN: unrestricted across departments and sensitivity flags.
+    """
+    if top_k <= 0:
+        return []
+    if user.role not in {UserRole.OFFICER.value, UserRole.ADMIN.value}:
+        return []
+
+    query_tokens = tokenize_query(query_text)
+    if not query_tokens:
+        return []
+
+    stmt = select(MockGrievanceHistory)
+    if user.role == UserRole.OFFICER.value:
+        stmt = stmt.where(
+            MockGrievanceHistory.sensitive.is_(False),
+            MockGrievanceHistory.identity_hiding.is_(False),
+        )
+        if user.department_id:
+            stmt = stmt.where(MockGrievanceHistory.department_id == user.department_id)
+
+    if department_id:
+        stmt = stmt.where(MockGrievanceHistory.department_id == department_id)
+    if category_id:
+        stmt = stmt.where(MockGrievanceHistory.category_id == category_id)
+
+    dialect = db.get_bind().dialect.name
+    scored: list[tuple[float, MockGrievanceHistory, Literal["HISTORICAL_FTS", "HISTORICAL_LEXICAL"]]] = []
+
+    if dialect == "postgresql":
+        fts_terms = [
+            cleaned
+            for tok in query_tokens
+            if len(cleaned := re.sub(r"[^a-z0-9]", "", tok.lower())) >= 2
+        ]
+        unique_terms = list(dict.fromkeys(fts_terms))[:12]
+        if unique_terms:
+            ts_query = func.to_tsquery("english", " | ".join(unique_terms))
+            ts_vector = func.to_tsvector(
+                "english",
+                MockGrievanceHistory.category
+                + " "
+                + MockGrievanceHistory.subcategory
+                + " "
+                + MockGrievanceHistory.complaint_text
+                + " "
+                + func.coalesce(MockGrievanceHistory.resolution_text, ""),
+            )
+            rank_expr = func.ts_rank_cd(ts_vector, ts_query)
+            fts_stmt = (
+                stmt.add_columns(rank_expr.label("rank"))
+                .where(ts_vector.op("@@")(ts_query))
+                .order_by(rank_expr.desc(), MockGrievanceHistory.grievance_id.asc())
+                .limit(max(1, top_k * 2))
+            )
+            for row, rank in db.execute(fts_stmt).all():
+                norm_rank = round(min(1.0, float(rank or 0.0)), 4)
+                if norm_rank >= min_relevance_score:
+                    scored.append((norm_rank, row, "HISTORICAL_FTS"))
+    else:
+        rows = list(db.scalars(stmt).all())
+        for row in rows:
+            title_text = f"{row.category} {row.subcategory}"
+            body_text = f"{row.complaint_text} {row.resolution_text or ''}"
+            s = _lexical_score(query_tokens, title=title_text, chunk_text=body_text)
+            if s >= min_relevance_score:
+                scored.append((s, row, "HISTORICAL_LEXICAL"))
+
+    scored.sort(key=lambda item: (-item[0], item[1].grievance_id))
+    results: list[HistoricalCaseEvidence] = []
+    for score, row, src_label in scored[:top_k]:
+        redacted_complaint = redact_grievance_text(
+            row.complaint_text,
+            policy_sensitive=row.sensitive,
+            policy_identity_hiding=row.identity_hiding,
+        ).redacted_text[:500]
+        redacted_resolution: str | None = None
+        if row.resolution_text:
+            redacted_resolution = redact_grievance_text(
+                row.resolution_text,
+                policy_sensitive=row.sensitive,
+                policy_identity_hiding=row.identity_hiding,
+            ).redacted_text[:500]
+        results.append(
+            HistoricalCaseEvidence(
+                grievance_id=row.grievance_id,
+                category_id=row.category_id,
+                category=row.category,
+                subcategory=row.subcategory,
+                department_id=row.department_id,
+                broad_location_taluka=row.broad_location_taluka,
+                broad_location_locality=row.broad_location_locality,
+                status=row.status,
+                priority=row.priority,
+                sla_days=row.sla_days,
+                resolution_actor=row.resolution_actor,
+                data_origin=row.data_origin,
+                complaint_excerpt=redacted_complaint,
+                resolution_excerpt=redacted_resolution,
+                score=score,
+                retrieval_source=src_label,
+            )
+        )
+    return results

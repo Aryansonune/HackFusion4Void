@@ -521,10 +521,10 @@ def test_policy_validity_filtering_and_synthetic_corpus_files(rag_env) -> None:
     admin_hdr = {"Authorization": f"Bearer {toks['admin']}"}
     water_hdr = {"Authorization": f"Bearer {toks['officer_d002']}"}
 
-    # 1. All 6 synthetic demo policy Markdown files exist and are clearly labeled
+    # All 7 synthetic demo policy Markdown files exist and are clearly labeled
     docs_dir = DATASET_DIR / "knowledge_docs"
     md_files = sorted(p for p in docs_dir.glob("*.md") if p.name.lower() != "readme.md")
-    assert len(md_files) == 6
+    assert len(md_files) == 7
     for md_path in md_files:
         raw = md_path.read_text(encoding="utf-8")
         assert "SYNTHETIC DEMO POLICY" in raw
@@ -726,3 +726,216 @@ def test_rag_redacts_pii_in_evidence_and_devanagari_identifiers(rag_env) -> None
     sent = captured_prompts[0]
     for leaked in ("9876543210", "९८७६५४३२१०", "demo@example.com", "citizen@example.com", "ABCDE1234F"):
         assert leaked not in sent, f"PII leaked into outbound LLM prompt: {leaked}"
+
+
+def test_historical_grievance_memory_rbac_and_redaction(rag_env) -> None:
+    """Historical grievance memory enforces CITIZEN exclusion, OFFICER dept/sensitivity isolation, and PII redaction."""
+    from datetime import date
+    from app.models.grievance_history import MockGrievanceHistory
+    from app.models.user import User
+    from app.ai.rag_retrieval import retrieve_historical_cases
+
+    client, sf = rag_env
+    toks = _seed_rag_users(sf)
+
+    with sf() as db:
+        db.add_all(
+            [
+                MockGrievanceHistory(
+                    grievance_id="HIST-D001-PUB",
+                    complaint_text="Broken pipeline water supply leak near ward 4; call 9876543210 or mail leak@example.com",
+                    category_id="C001",
+                    category="Water Supply",
+                    subcategory="Pipeline Leak",
+                    department_id="D001",
+                    broad_location_taluka="Pune",
+                    broad_location_locality="Ward 4",
+                    submission_date=date(2025, 1, 10),
+                    resolution_date=date(2025, 1, 12),
+                    status="RESOLVED",
+                    resolution_text="Replaced main water valve and flushed supply line.",
+                    citizen_feedback="Satisfied",
+                    priority="HIGH",
+                    sla_days=3,
+                    sensitive=False,
+                    identity_hiding=False,
+                    resolution_actor="OFFICER",
+                    ai_auto_closed=False,
+                    data_origin="SYNTHETIC_DEMO",
+                ),
+                MockGrievanceHistory(
+                    grievance_id="HIST-D001-SENS",
+                    complaint_text="Sensitive water supply harassment complaint near ward 4",
+                    category_id="C001",
+                    category="Water Supply",
+                    subcategory="Harassment",
+                    department_id="D001",
+                    broad_location_taluka="Pune",
+                    broad_location_locality="Ward 4",
+                    submission_date=date(2025, 1, 11),
+                    resolution_date=None,
+                    status="UNDER_HUMAN_REVIEW",
+                    resolution_text="Escalated to vigilance.",
+                    citizen_feedback="Pending",
+                    priority="CRITICAL",
+                    sla_days=2,
+                    sensitive=True,
+                    identity_hiding=True,
+                    resolution_actor="ADMIN",
+                    ai_auto_closed=False,
+                    data_origin="SYNTHETIC_DEMO",
+                ),
+                MockGrievanceHistory(
+                    grievance_id="HIST-D002-PUB",
+                    complaint_text="Water logging on main road pothole repair needed",
+                    category_id="C004",
+                    category="Roads",
+                    subcategory="Water Logging",
+                    department_id="D002",
+                    broad_location_taluka="Pune",
+                    broad_location_locality="Ward 8",
+                    submission_date=date(2025, 1, 12),
+                    resolution_date=date(2025, 1, 14),
+                    status="RESOLVED",
+                    resolution_text="Cleared storm drain.",
+                    citizen_feedback="Satisfied",
+                    priority="MEDIUM",
+                    sla_days=5,
+                    sensitive=False,
+                    identity_hiding=False,
+                    resolution_actor="OFFICER",
+                    ai_auto_closed=False,
+                    data_origin="SYNTHETIC_DEMO",
+                ),
+            ]
+        )
+        db.commit()
+
+        citizen_user = db.query(User).filter(User.email == "citizen.rag@nanded.demo.invalid").one()
+        officer_d1 = db.query(User).filter(User.email == "officer.pwd.rag@nanded.demo.invalid").one()
+        admin_user = db.query(User).filter(User.email == "admin.rag@nanded.demo.invalid").one()
+
+        assert (
+            retrieve_historical_cases(
+                db,
+                user=citizen_user,
+                query_text="water supply pipeline leak",
+                top_k=5,
+                min_relevance_score=0.05,
+            )
+            == []
+        )
+
+        off_hits = retrieve_historical_cases(
+            db,
+            user=officer_d1,
+            query_text="water supply pipeline leak",
+            top_k=10,
+            min_relevance_score=0.05,
+        )
+        off_ids = {h.grievance_id for h in off_hits}
+        assert "HIST-D001-PUB" in off_ids
+        assert "HIST-D001-SENS" not in off_ids
+        assert "HIST-D002-PUB" not in off_ids
+
+        pub_hit = next(h for h in off_hits if h.grievance_id == "HIST-D001-PUB")
+        assert "9876543210" not in pub_hit.complaint_excerpt
+        assert "leak@example.com" not in pub_hit.complaint_excerpt
+
+        adm_hits = retrieve_historical_cases(
+            db,
+            user=admin_user,
+            query_text="water supply harassment pipeline",
+            top_k=10,
+            min_relevance_score=0.05,
+        )
+        adm_ids = {h.grievance_id for h in adm_hits}
+        assert "HIST-D001-PUB" in adm_ids
+        assert "HIST-D001-SENS" in adm_ids
+
+    r_search = client.post(
+        "/api/v1/knowledge/search",
+        headers={"Authorization": f"Bearer {toks['officer_d001']}"},
+        json={"query": "water supply pipeline leak", "top_k": 5, "min_relevance_score": 0.05},
+    )
+    assert r_search.status_code == 200, r_search.text
+    body = r_search.json()
+    assert any(h["grievance_id"] == "HIST-D001-PUB" for h in body["historical_cases"])
+
+
+def test_rag_query_includes_historical_grievance_memory_context(rag_env) -> None:
+    """RAG query returns historical_cases and passes historical context to LLM without relaxing chunk citation checks."""
+    client, sf = rag_env
+    toks = _seed_rag_users(sf)
+    admin_hdr = {"Authorization": f"Bearer {toks['admin']}"}
+
+    r_ing = client.post(
+        "/api/v1/admin/knowledge/documents",
+        headers=admin_hdr,
+        json={
+            "source_key": "water-hist-mem-sop",
+            "version": 1,
+            "title": "Water Supply Pipeline Leak SOP",
+            "department_id": "D001",
+            "category_id": "C001",
+            "access_scope": "OFFICER_ALL",
+            "content_text": "Synthetic SOP: inspect broken water supply pipeline valves within 24 hours.",
+        },
+    )
+    assert r_ing.status_code == 201, r_ing.text
+
+    r_search = client.post(
+        "/api/v1/knowledge/search",
+        headers=admin_hdr,
+        json={"query": "water supply pipeline", "top_k": 3, "min_relevance_score": 0.05},
+    )
+    assert r_search.status_code == 200, r_search.text
+    chunk_id = r_search.json()["hits"][0]["chunk_id"]
+
+    captured_prompts: list[str] = []
+
+    class _CapturingMockProvider(MockLLMProvider):
+        def generate_structured(self, request, **kwargs):
+            captured_prompts.append(request.user_content)
+            return super().generate_structured(request, **kwargs)
+
+    ai_cfg = AIConfig(
+        provider=AIProviderName.MOCK,
+        default_model="gemini-2.5-flash",
+        approved_models=("gemini-2.5-flash",),
+        max_retries=0,
+    )
+    gw = LLMGateway(
+        config=ai_cfg,
+        provider=_CapturingMockProvider(
+            scripted_steps=[
+                MockStep(
+                    payload=RAGModelAnswerOutput(
+                        answer="Inspect broken water supply pipeline valves per SOP and historical precedent.",
+                        cited_chunk_ids=[chunk_id],
+                        insufficient_evidence=False,
+                        conflicting_evidence_notes=[],
+                        recommended_officer_action="Dispatch field water inspection crew.",
+                    )
+                )
+            ]
+        ),
+    )
+    app.dependency_overrides[get_rag_llm_gateway] = lambda: gw
+
+    r_rag = client.post(
+        "/api/v1/knowledge/rag-query",
+        headers=admin_hdr,
+        json={
+            "query": "water supply pipeline",
+            "top_k": 3,
+            "min_relevance_score": 0.05,
+            "include_historical_cases": True,
+            "historical_top_k": 3,
+        },
+    )
+    assert r_rag.status_code == 200, r_rag.text
+    data = r_rag.json()
+    assert data["cited_chunk_ids"] == [chunk_id]
+    assert len(data["historical_cases"]) >= 1
+    assert "[HISTORICAL_CASE" in captured_prompts[0]
