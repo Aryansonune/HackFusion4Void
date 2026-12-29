@@ -191,3 +191,36 @@ export interface CitizenHistoryListResponse {
   items: CitizenHistoryEntry[]
   total: number
 }
+
+export interface IntakeImageAnalysisItem {
+  filename: string
+  content_type: string
+  size_bytes: number
+  visual_summary: string
+  detected_issue_tags: string[]
+  suggested_category_hint: string | null
+  authenticity_status: 'LIKELY_AUTHENTIC' | 'INCONCLUSIVE' | 'SUSPECTED_AI_GENERATED'
+  provenance_risk: 'LOW' | 'MEDIUM' | 'HIGH'
+  confidence: number
+  provenance_signals: string[]
+  advisory_note: string
+}
+
+export interface IntakeImageAnalysisResponse {
+  items: IntakeImageAnalysisItem[]
+  overall_provenance_risk: 'LOW' | 'MEDIUM' | 'HIGH'
+  advisory_note: string
+}
+
+export interface CitizenEvidenceUploadResponse {
+  grievance_id: string
+  uploaded_count: number
+  items: {
+    evidence_id: string
+    file_name: string
+    content_type: string
+    file_size_bytes: number
+    authenticity_status: string
+    provenance_risk: string
+  }[]
+}

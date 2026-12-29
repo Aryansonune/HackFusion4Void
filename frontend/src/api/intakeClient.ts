@@ -2,11 +2,13 @@ import { fetchWithAuthRefresh, refreshAccessToken } from './authSession.ts'
 import type {
   AuthTokenResponse,
   CategoryOption,
+  CitizenEvidenceUploadResponse,
   CitizenGrievanceDetail,
   CitizenHistoryListResponse,
   IntakeConfirmSubmitResponse,
   IntakeDraft,
   IntakeDraftPatchPayload,
+  IntakeImageAnalysisResponse,
   SupportedLanguagesResponse,
 } from '../types/intake.ts'
 import type {
@@ -280,4 +282,47 @@ export async function fetchCitizenGrievanceHistory(
     `/api/v1/grievances/${encodeURIComponent(grievanceId)}/history`,
     { token },
   )
+}
+
+export async function analyzeIntakeImages(
+  token: string,
+  files: File[],
+  description?: string,
+): Promise<IntakeImageAnalysisResponse> {
+  const form = new FormData()
+  for (const file of files) {
+    form.append('files', file)
+  }
+  if (description?.trim()) {
+    form.append('description', description.trim())
+  }
+  const resp = await fetchWithAuthRefresh(
+    '/api/v1/intake/images/analyze',
+    { method: 'POST', body: form },
+    token,
+  )
+  if (!resp.ok) {
+    throw new ApiClientError(await parseErrorDetail(resp), resp.status)
+  }
+  return (await resp.json()) as IntakeImageAnalysisResponse
+}
+
+export async function uploadCitizenEvidence(
+  token: string,
+  grievanceId: string,
+  files: File[],
+): Promise<CitizenEvidenceUploadResponse> {
+  const form = new FormData()
+  for (const file of files) {
+    form.append('files', file)
+  }
+  const resp = await fetchWithAuthRefresh(
+    `/api/v1/intake/grievances/${encodeURIComponent(grievanceId)}/evidence`,
+    { method: 'POST', body: form },
+    token,
+  )
+  if (!resp.ok) {
+    throw new ApiClientError(await parseErrorDetail(resp), resp.status)
+  }
+  return (await resp.json()) as CitizenEvidenceUploadResponse
 }

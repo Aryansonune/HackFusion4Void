@@ -2,14 +2,21 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
+  analyzeIntakeImages,
   confirmIntakeDraft,
   createTextIntakeDraft,
   fetchCategories,
   patchIntakeDraft,
+  uploadCitizenEvidence,
   uploadVoiceIntake,
 } from '../../api/intakeClient.ts'
 import type { CitizenUiLang } from '../../i18n/citizenStrings.ts'
-import type { CategoryOption, IntakeDraft, SubmittedGrievanceReceipt } from '../../types/intake.ts'
+import type {
+  CategoryOption,
+  IntakeDraft,
+  IntakeImageAnalysisResponse,
+  SubmittedGrievanceReceipt,
+} from '../../types/intake.ts'
 import type { CitizenGrievanceSummary } from '../../types/operations.ts'
 
 const TEXT = {
@@ -260,6 +267,10 @@ export function CitizenAssistant({
   const [stage, setStage] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [locationAccepted, setLocationAccepted] = useState(false)
+  const [evidenceFiles, setEvidenceFiles] = useState<File[]>([])
+  const [imageAnalysis, setImageAnalysis] = useState<IntakeImageAnalysisResponse | null>(null)
+  const [analyzingImages, setAnalyzingImages] = useState(false)
+  const [imageError, setImageError] = useState<string | null>(null)
 
   const recorder = useRef<MediaRecorder | null>(null)
   const cancelled = useRef(false)
@@ -680,6 +691,11 @@ export function CitizenAssistant({
         broad_location_locality: form.locality.trim(),
       })
       const res = await confirmIntakeDraft(token, patched.draft_id, `cz-chat-${patched.draft_id}`)
+      if (evidenceFiles.length > 0) {
+        await uploadCitizenEvidence(token, res.grievance.grievance_id, evidenceFiles).catch(
+          () => undefined,
+        )
+      }
       try {
         localStorage.removeItem(key)
       } catch {
@@ -970,6 +986,131 @@ export function CitizenAssistant({
             </div>
           </section>
 
+          <section className="ai-subcard">
+            <div className="ai-card-head">
+              <div>
+                <h2>Evidence photos (optional)</h2>
+                <p className="ai-meta">
+                  Upload up to 5 photos (JPEG, PNG, or WebP) to help officers verify the issue faster.
+                </p>
+              </div>
+              <label className="db-tab ai-upload-btn" htmlFor="citizen-evidence-upload">
+                + Add photos ({evidenceFiles.length}/5)
+                <input
+                  id="citizen-evidence-upload"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  className="ai-file-input"
+                  onChange={(e) => {
+                    const picked = Array.from(e.target.files ?? [])
+                    e.target.value = ''
+                    if (picked.length === 0) return
+                    const merged = [...evidenceFiles, ...picked]
+                    const capped = merged.slice(0, 5)
+                    setImageError(
+                      merged.length > 5
+                        ? 'Up to 5 photos can be attached per grievance; extra files were skipped.'
+                        : null,
+                    )
+                    setEvidenceFiles(capped)
+                    setAnalyzingImages(true)
+                    void analyzeIntakeImages(
+                      token,
+                      capped,
+                      form.text.trim() || form.title.trim() || undefined,
+                    )
+                      .then((res) => {
+                        setImageAnalysis(res)
+                      })
+                      .catch((err) => {
+                        setImageError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Image analysis unavailable; your photos will still be attached.',
+                        )
+                      })
+                      .finally(() => {
+                        setAnalyzingImages(false)
+                      })
+                  }}
+                />
+              </label>
+            </div>
+
+            {imageError && (
+              <p className="ai-field-error" role="alert">
+                {imageError}
+              </p>
+            )}
+
+            {evidenceFiles.length > 0 && (
+              <ul className="ai-evidence-list">
+                {evidenceFiles.map((file, idx) => (
+                  <li key={`${file.name}-${file.size}-${idx}`} className="ai-evidence-item">
+                    <span>
+                      <strong>{file.name}</strong> ({Math.max(1, Math.round(file.size / 1024))} KB)
+                    </span>
+                    <button
+                      type="button"
+                      className="ai-link-btn"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => {
+                        const next = evidenceFiles.filter((_, i) => i !== idx)
+                        setEvidenceFiles(next)
+                        setImageError(null)
+                        if (next.length === 0) {
+                          setImageAnalysis(null)
+                          return
+                        }
+                        setAnalyzingImages(true)
+                        void analyzeIntakeImages(
+                          token,
+                          next,
+                          form.text.trim() || form.title.trim() || undefined,
+                        )
+                          .then((res) => setImageAnalysis(res))
+                          .catch(() => undefined)
+                          .finally(() => setAnalyzingImages(false))
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {analyzingImages && <p className="ai-meta">Analyzing uploaded photos…</p>}
+
+            {imageAnalysis && (
+              <div className="ai-image-analysis">
+                {imageAnalysis.items.map((item) => (
+                  <div key={`${item.filename}-${item.size_bytes}`} className="ai-image-card">
+                    <div className="ai-image-card-head">
+                      <strong>{item.filename}</strong>
+                      <span
+                        className={`ai-risk-badge ai-risk-${item.provenance_risk.toLowerCase()}`}
+                      >
+                        {item.authenticity_status.replace(/_/g, ' ')} · {item.provenance_risk} RISK
+                      </span>
+                    </div>
+                    <p className="ai-meta">{item.visual_summary}</p>
+                    {item.detected_issue_tags.length > 0 && (
+                      <p className="ai-meta">
+                        Detected tags: {item.detected_issue_tags.join(', ')}
+                      </p>
+                    )}
+                    {item.provenance_signals.length > 0 && (
+                      <p className="ai-meta">Signals: {item.provenance_signals.join(' · ')}</p>
+                    )}
+                  </div>
+                ))}
+                <p className="ai-dept-hint">{imageAnalysis.advisory_note}</p>
+              </div>
+            )}
+          </section>
+
           {/* Continue Button #1 */}
           <div className="ai-step-footer">
             <span className="ai-meta">
@@ -1215,6 +1356,12 @@ export function CitizenAssistant({
                 <dd>{cat?.responsible_department ?? 'To be assigned'}</dd>
                 <dt>Description</dt>
                 <dd className="ai-pre">{form.text.trim()}</dd>
+                <dt>Evidence photos</dt>
+                <dd>
+                  {evidenceFiles.length > 0
+                    ? `${evidenceFiles.length} photo${evidenceFiles.length > 1 ? 's' : ''} attached`
+                    : 'None'}
+                </dd>
                 {(form.quickTags.length > 0 || form.customFlag.trim()) && (
                   <>
                     <dt>Flags & note</dt>

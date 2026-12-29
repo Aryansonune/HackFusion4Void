@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { createTextIntakeDraft } from '../../api/intakeClient.ts'
+import { analyzeIntakeImages, createTextIntakeDraft, uploadCitizenEvidence } from '../../api/intakeClient.ts'
 import { CitizenAssistant } from './CitizenAssistant.tsx'
 
 vi.mock('../../api/intakeClient.ts', () => ({
@@ -9,6 +9,8 @@ vi.mock('../../api/intakeClient.ts', () => ({
   patchIntakeDraft: vi.fn(),
   confirmIntakeDraft: vi.fn(),
   uploadVoiceIntake: vi.fn(),
+  analyzeIntakeImages: vi.fn(),
+  uploadCitizenEvidence: vi.fn(() => Promise.resolve({ grievance_id: 'g1', uploaded_count: 1, items: [] })),
 }))
 
 vi.mock('leaflet', () => {
@@ -106,4 +108,63 @@ test('permission denial keeps manual entry available', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Use My Location' }))
   expect(screen.getByText(/permission was denied/)).toBeTruthy()
   expect(screen.getByText('Enter Address Manually')).toBeTruthy()
+})
+
+test('multi-image evidence upload shows provenance signals and inconclusive advisory safely', async () => {
+  vi.mocked(analyzeIntakeImages).mockResolvedValueOnce({
+    analyzed_count: 2,
+    overall_provenance_risk: 'MEDIUM',
+    advisory_note:
+      'Image authenticity and provenance assessment is probabilistic and may be inconclusive. No complaint is ever rejected automatically based on image signals; an officer will review all evidence.',
+    items: [
+      {
+        filename: 'pothole_1.jpg',
+        content_type: 'image/jpeg',
+        size_bytes: 2048,
+        visual_summary: 'Filename indicates road/pothole damage.',
+        detected_issue_tags: ['road_damage'],
+        suggested_category_hint: 'Road',
+        authenticity_status: 'INCONCLUSIVE',
+        provenance_risk: 'MEDIUM',
+        provenance_signals: ['No camera EXIF metadata found (common on WhatsApp/social compression).'],
+        confidence_note: 'Provenance check is probabilistic.',
+      },
+      {
+        filename: 'pothole_2.png',
+        content_type: 'image/png',
+        size_bytes: 4096,
+        visual_summary: 'Filename indicates waterlogged street.',
+        detected_issue_tags: ['water_issue'],
+        suggested_category_hint: 'Water',
+        authenticity_status: 'LIKELY_AUTHENTIC',
+        provenance_risk: 'LOW',
+        provenance_signals: ['Camera EXIF metadata present.'],
+        confidence_note: 'Provenance check is probabilistic.',
+      },
+    ],
+  })
+
+  render(
+    <CitizenAssistant
+      token="t"
+      preset=""
+      userEmail="a@b.c"
+      userName="A"
+      lang="en"
+      grievances={[]}
+      onOpen={() => {}}
+      onSubmitted={() => {}}
+    />,
+  )
+
+  const input = document.getElementById('citizen-evidence-upload') as HTMLInputElement
+  const f1 = new File(['abc'], 'pothole_1.jpg', { type: 'image/jpeg' })
+  const f2 = new File(['def'], 'pothole_2.png', { type: 'image/png' })
+  fireEvent.change(input, { target: { files: [f1, f2] } })
+
+  await screen.findByText('pothole_1.jpg')
+  expect(analyzeIntakeImages).toHaveBeenCalledTimes(1)
+  expect(screen.getByText(/INCONCLUSIVE · MEDIUM RISK/)).toBeTruthy()
+  expect(screen.getByText(/No complaint is ever rejected automatically/)).toBeTruthy()
+  expect(uploadCitizenEvidence).not.toHaveBeenCalled()
 })

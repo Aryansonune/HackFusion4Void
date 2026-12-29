@@ -1,21 +1,39 @@
 """Citizen-only API routes for Phase 4.2 multilingual text and voice conversational intake."""
 
-from fastapi import APIRouter, Depends, File, Form, Header, Path, Query, Response, UploadFile, status
+import hashlib
+from pathlib import Path as FsPath
+import re
+import uuid
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Path, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.ai import LLMGateway
+from app.ai.image_analysis import (
+    ADVISORY_DISCLAIMER,
+    MAX_IMAGE_BYTES,
+    MAX_INTAKE_IMAGES,
+    analyze_evidence_image,
+)
 from app.ai.speech import SpeechGateway
 from app.api.deps import get_db, require_roles
-from app.config import settings
+from app.config import ROOT_DIR, settings
+from app.db.session import sqlite_write_ctx
+from app.models.grievance import Grievance
+from app.models.officer_workspace import GrievanceEvidence
 from app.models.user import User, UserRole
 from app.schemas.grievance import GrievanceCitizenResponse
 from app.schemas.intake import (
+    CitizenEvidenceUploadItem,
+    CitizenEvidenceUploadResponse,
     IntakeConfirmSubmitRequest,
     IntakeConfirmSubmitResponse,
     IntakeDraftCreateTextRequest,
     IntakeDraftListResponse,
     IntakeDraftPatchRequest,
     IntakeDraftResponse,
+    IntakeImageAnalysisItem,
+    IntakeImageAnalysisResponse,
     IntakeSupportedLanguagesResponse,
     IntakeTurnCreateRequest,
 )
@@ -235,4 +253,126 @@ def confirm_intake_draft_endpoint(
         draft=to_intake_draft_response(db, draft, include_turns=True),
         grievance=GrievanceCitizenResponse.model_validate(grievance),
         is_idempotent_replay=is_replay,
+    )
+
+
+@router.post("/images/analyze", response_model=IntakeImageAnalysisResponse)
+async def analyze_intake_images_endpoint(
+    files: list[UploadFile] = File(...),
+    description: str | None = Form(default=None, max_length=2000),
+    current_citizen: User = Depends(require_roles(UserRole.CITIZEN)),
+) -> IntakeImageAnalysisResponse:
+    """Analyze up to 5 citizen evidence images and return multimodal + probabilistic provenance cues."""
+    _ = current_citizen
+    if not files or len(files) > MAX_INTAKE_IMAGES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Please upload between 1 and {MAX_INTAKE_IMAGES} images.",
+        )
+
+    items: list[IntakeImageAnalysisItem] = []
+    for upload in files:
+        raw = await upload.read(MAX_IMAGE_BYTES + 1)
+        analyzed = analyze_evidence_image(
+            filename=upload.filename or "evidence.jpg",
+            claimed_content_type=upload.content_type,
+            data=raw,
+            description=description,
+        )
+        items.append(
+            IntakeImageAnalysisItem(
+                filename=analyzed.filename,
+                content_type=analyzed.content_type,
+                size_bytes=analyzed.size_bytes,
+                visual_summary=analyzed.visual_summary,
+                detected_issue_tags=analyzed.detected_issue_tags,
+                suggested_category_hint=analyzed.suggested_category_hint,
+                authenticity_status=analyzed.authenticity_status,
+                provenance_risk=analyzed.provenance_risk,
+                confidence=analyzed.confidence,
+                provenance_signals=analyzed.provenance_signals,
+                advisory_note=analyzed.advisory_note,
+            )
+        )
+
+    risk_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
+    overall_risk = max((item.provenance_risk for item in items), key=lambda r: risk_rank.get(r, 1))
+    return IntakeImageAnalysisResponse(
+        items=items,
+        overall_provenance_risk=overall_risk,
+        advisory_note=ADVISORY_DISCLAIMER,
+    )
+
+
+@router.post(
+    "/grievances/{grievance_id}/evidence",
+    response_model=CitizenEvidenceUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_citizen_grievance_evidence_endpoint(
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    files: list[UploadFile] = File(...),
+    current_citizen: User = Depends(require_roles(UserRole.CITIZEN)),
+    db: Session = Depends(get_db),
+) -> CitizenEvidenceUploadResponse:
+    """Persist citizen-uploaded evidence images onto an owned submitted grievance."""
+    grievance = db.get(Grievance, grievance_id)
+    if grievance is None or grievance.citizen_user_id != current_citizen.user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found.")
+    if not files or len(files) > MAX_INTAKE_IMAGES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Please upload between 1 and {MAX_INTAKE_IMAGES} images.",
+        )
+
+    evidence_dir = (ROOT_DIR / "data" / "evidence").resolve()
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    uploaded_items: list[CitizenEvidenceUploadItem] = []
+
+    with sqlite_write_ctx(db):
+        for upload in files:
+            raw = await upload.read(MAX_IMAGE_BYTES + 1)
+            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", FsPath(upload.filename or "evidence.jpg").name)[:120]
+            analyzed = analyze_evidence_image(
+                filename=safe_name,
+                claimed_content_type=upload.content_type,
+                data=raw,
+                description=grievance.title,
+            )
+            evidence_id = str(uuid.uuid4())
+            ext = FsPath(safe_name).suffix.lower() or ".bin"
+            storage_key = f"{evidence_id}{ext}"
+            target_path = evidence_dir / storage_key
+            target_path.write_bytes(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            row = GrievanceEvidence(
+                evidence_id=evidence_id,
+                grievance_id=grievance.grievance_id,
+                uploaded_by_user_id=current_citizen.user_id,
+                original_filename=safe_name,
+                content_type=analyzed.content_type,
+                size_bytes=len(raw),
+                storage_key=storage_key,
+                sha256=digest,
+                description=(
+                    f"Citizen evidence ({analyzed.authenticity_status}, risk={analyzed.provenance_risk})"
+                ),
+            )
+            db.add(row)
+            uploaded_items.append(
+                CitizenEvidenceUploadItem(
+                    evidence_id=evidence_id,
+                    file_name=safe_name,
+                    content_type=analyzed.content_type,
+                    file_size_bytes=len(raw),
+                    authenticity_status=analyzed.authenticity_status,
+                    provenance_risk=analyzed.provenance_risk,
+                )
+            )
+        db.commit()
+
+    return CitizenEvidenceUploadResponse(
+        grievance_id=grievance.grievance_id,
+        uploaded_count=len(uploaded_items),
+        items=uploaded_items,
     )

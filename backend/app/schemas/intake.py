@@ -230,6 +230,49 @@ class IntakeConfirmSubmitResponse(BaseModel):
     is_idempotent_replay: bool
 
 
+class IntakeImageAnalysisItem(BaseModel):
+    """Multimodal summary and probabilistic provenance assessment for one uploaded image."""
+
+    filename: str
+    content_type: str
+    size_bytes: int
+    visual_summary: str
+    detected_issue_tags: list[str]
+    suggested_category_hint: str | None = None
+    authenticity_status: str
+    provenance_risk: str
+    confidence: float
+    provenance_signals: list[str]
+    advisory_note: str
+
+
+class IntakeImageAnalysisResponse(BaseModel):
+    """Aggregated multimodal analysis and safe provenance assessment across 1-5 images."""
+
+    items: list[IntakeImageAnalysisItem]
+    overall_provenance_risk: str
+    advisory_note: str
+
+
+class CitizenEvidenceUploadItem(BaseModel):
+    """Persisted citizen evidence image metadata."""
+
+    evidence_id: str
+    file_name: str
+    content_type: str
+    file_size_bytes: int
+    authenticity_status: str
+    provenance_risk: str
+
+
+class CitizenEvidenceUploadResponse(BaseModel):
+    """Response after attaching citizen evidence images to a submitted grievance."""
+
+    grievance_id: str
+    uploaded_count: int
+    items: list[CitizenEvidenceUploadItem]
+
+
 def capability_to_item(cap: SpeechLanguageCapability, *, native_label: str) -> IntakeLanguageCapabilityItem:
     return IntakeLanguageCapabilityItem(
         language_code=cap.language_code,
