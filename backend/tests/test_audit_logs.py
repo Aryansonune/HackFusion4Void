@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from app.api.deps import get_db
 from app.config import require_jwt_secret_key, settings
 from app.core.rate_limit import reset_rate_limiters
+from app.core.security import configure_argon2_concurrency
 from app.core.security import create_access_token
 from app.db.session import create_db_engine, create_session_factory, sqlite_write_lock
 from app.ingestion.loader import ingest_datasets
@@ -155,6 +156,7 @@ def audit_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "register_rate_limit_max_attempts", 50)
     monkeypatch.setattr(settings, "trusted_proxy_ips", ["10.0.0.1"])
     reset_rate_limiters()
+    configure_argon2_concurrency(settings.argon2_max_concurrency)
 
     def _override_get_db():
         with session_factory() as db:
@@ -248,9 +250,11 @@ def audit_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             "officer_d005_sens_token": d005_sens_login["access_token"],
         }
     finally:
+        client.close()
         app.dependency_overrides.clear()
         engine.dispose()
         reset_rate_limiters()
+        configure_argon2_concurrency(settings.argon2_max_concurrency)
 
 
 def test_migration_0005_constraints_triggers_and_postgresql_ddl(tmp_path: Path) -> None:
@@ -370,7 +374,8 @@ def test_migration_0005_constraints_triggers_and_postgresql_ddl(tmp_path: Path) 
     revisions = {rev.revision for rev in ScriptDirectory.from_config(pg_cfg).walk_revisions()}
     assert "0005_phase3_audit_logs" in revisions
     assert "0016_phase413_automation" in revisions
-    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0019_phase418_refresh_tokens"
+    assert "0019_phase418_refresh_tokens" in revisions
+    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0021_ext1_policy_immutability"
 
     # Downgrade cleanly back to 0004
     command.downgrade(cfg, "0004_phase3_lifecycle")

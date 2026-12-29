@@ -352,6 +352,7 @@ def test_migration_0019_upgrade_from_0018_and_downgrade_on_sqlite(tmp_path: Path
 
     command.upgrade(cfg, "0018_phase417_autonomous_routing")
     command.upgrade(cfg, "0019_phase418_refresh_tokens")
+    command.upgrade(cfg, "head")
     command.check(cfg)
 
     engine = create_db_engine(db_url)

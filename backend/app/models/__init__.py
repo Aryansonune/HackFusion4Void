@@ -84,6 +84,18 @@ from app.models.knowledge import (
     KnowledgeSourceOrigin,
 )
 from app.models.refresh_token import RefreshToken
+from app.models.policy_version import (
+    GrievancePolicyReconciliation,
+    GrievancePolicyState,
+    InvalidPolicyLifecycleTransitionError,
+    PolicyCategory,
+    PolicyDepartment,
+    PolicyField,
+    PolicyLocalRule,
+    PolicyVersion,
+    PolicyVersionStatus,
+    validate_policy_lifecycle_transition,
+)
 from app.models.resolution_recommendation import (
     RecommendationStatus,
     ResolutionRecommendation,
@@ -160,6 +172,16 @@ __all__ = [
     "IntakeTurnRole",
     "IntakeUrgencyLevel",
     "MockGrievanceHistory",
+    "GrievancePolicyReconciliation",
+    "GrievancePolicyState",
+    "InvalidPolicyLifecycleTransitionError",
+    "PolicyCategory",
+    "PolicyDepartment",
+    "PolicyField",
+    "PolicyLocalRule",
+    "PolicyVersion",
+    "PolicyVersionStatus",
+    "validate_policy_lifecycle_transition",
     "RecommendationStatus",
     "RefreshToken",
     "ResolutionActor",

@@ -12,6 +12,7 @@ from app.api.deps import dispose_cached_engines
 from app.db.session import get_database_diagnostic
 from app.api.v1.admin_audit_logs import router as admin_audit_logs_router
 from app.api.v1.admin_grievances import router as admin_grievances_router
+from app.api.v1.admin_policies import router as admin_policies_router
 from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.autonomous_routing import router as autonomous_routing_router
@@ -98,6 +99,7 @@ app.include_router(automation_router)
 app.include_router(evaluations_router)
 app.include_router(officer_grievances_router)
 app.include_router(admin_grievances_router)
+app.include_router(admin_policies_router)
 app.include_router(admin_audit_logs_router)
 app.include_router(autonomous_routing_router)
 
