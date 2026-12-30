@@ -7,9 +7,16 @@ from app.api.deps import get_db, require_roles
 from app.models.grievance import GrievanceStatus
 from app.models.user import User, UserRole
 from app.schemas.grievance import (
+    CitizenFollowUpRequest,
+    CitizenFollowUpResponse,
     GrievanceCitizenResponse,
     GrievanceCreateRequest,
     GrievanceListResponse,
+)
+from app.services.policy_followup_service import (
+    build_citizen_policy_state_dto,
+    build_citizen_sla_summary_dto,
+    submit_citizen_followup_answers,
 )
 from app.schemas.lifecycle import (
     CitizenConfirmResolutionRequest,
@@ -62,7 +69,10 @@ def submit_grievance_endpoint(
     if is_replay:
         response.status_code = status.HTTP_200_OK
         response.headers["X-Idempotent-Replay"] = "true"
-    return GrievanceCitizenResponse.model_validate(grievance)
+    dto = GrievanceCitizenResponse.model_validate(grievance)
+    dto.policy_state = build_citizen_policy_state_dto(db, grievance.grievance_id)
+    dto.sla = build_citizen_sla_summary_dto(db, grievance)
+    return dto
 
 
 @router.get("", response_model=GrievanceListResponse)
@@ -81,8 +91,14 @@ def list_citizen_grievances_endpoint(
         limit=limit,
         offset=offset,
     )
+    enriched = []
+    for item in items:
+        dto = GrievanceCitizenResponse.model_validate(item)
+        dto.policy_state = build_citizen_policy_state_dto(db, item.grievance_id)
+        dto.sla = build_citizen_sla_summary_dto(db, item)
+        enriched.append(dto)
     return GrievanceListResponse(
-        items=[GrievanceCitizenResponse.model_validate(item) for item in items],
+        items=enriched,
         total=total,
         limit=limit,
         offset=offset,
@@ -101,7 +117,10 @@ def get_citizen_grievance_endpoint(
         citizen_user_id=current_citizen.user_id,
         grievance_id=grievance_id,
     )
-    return GrievanceCitizenResponse.model_validate(grievance)
+    dto = GrievanceCitizenResponse.model_validate(grievance)
+    dto.policy_state = build_citizen_policy_state_dto(db, grievance.grievance_id)
+    dto.sla = build_citizen_sla_summary_dto(db, grievance)
+    return dto
 
 
 @router.get("/{grievance_id}/history", response_model=CitizenHistoryListResponse)
@@ -155,3 +174,25 @@ def dispute_grievance_endpoint(
         payload=payload,
     )
     return GrievanceCitizenResponse.model_validate(grievance)
+
+
+@router.post("/{grievance_id}/follow-up", response_model=CitizenFollowUpResponse)
+def submit_citizen_followup_endpoint(
+    response: Response,
+    payload: CitizenFollowUpRequest,
+    grievance_id: str = Path(..., min_length=1, max_length=64),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_citizen: User = Depends(require_roles(UserRole.CITIZEN)),
+    db: Session = Depends(get_db),
+) -> CitizenFollowUpResponse:
+    """Submit missing required field answers for an open grievance under its stored policy."""
+    result = submit_citizen_followup_answers(
+        db,
+        citizen=current_citizen,
+        grievance_id=grievance_id,
+        answers_json=payload.answers_json,
+        idempotency_key=idempotency_key,
+    )
+    if result.idempotent_replay:
+        response.headers["X-Idempotent-Replay"] = "true"
+    return result

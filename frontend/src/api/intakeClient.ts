@@ -1,8 +1,10 @@
 import { fetchWithAuthRefresh, refreshAccessToken } from './authSession.ts'
 import type {
   AuthTokenResponse,
+  AutoTriageResponse,
   CategoryOption,
   CitizenEvidenceUploadResponse,
+  CitizenFollowUpResponse,
   CitizenGrievanceDetail,
   CitizenHistoryListResponse,
   IntakeConfirmSubmitResponse,
@@ -233,10 +235,20 @@ export async function patchIntakeDraft(
   })
 }
 
+export interface ConfirmLocationPayload {
+  location_source?: 'GPS_AUTO' | 'MANUAL' | null
+  latitude?: number | null
+  longitude?: number | null
+  location_accuracy_m?: number | null
+  location_address?: string | null
+  reverse_geocoded_address?: string | null
+}
+
 export async function confirmIntakeDraft(
   token: string,
   draftId: string,
   idempotencyKey: string,
+  location?: ConfirmLocationPayload,
 ): Promise<IntakeConfirmSubmitResponse> {
   return jsonRequest<IntakeConfirmSubmitResponse>(
     `/api/v1/intake/drafts/${encodeURIComponent(draftId)}/confirm`,
@@ -246,7 +258,19 @@ export async function confirmIntakeDraft(
       headers: {
         'Idempotency-Key': idempotencyKey,
       },
-      body: { confirm_submission: true },
+      body: {
+        confirm_submission: true,
+        ...(location?.location_source ? { location_source: location.location_source } : {}),
+        ...(location?.latitude != null ? { latitude: location.latitude } : {}),
+        ...(location?.longitude != null ? { longitude: location.longitude } : {}),
+        ...(location?.location_accuracy_m != null
+          ? { location_accuracy_m: location.location_accuracy_m }
+          : {}),
+        ...(location?.location_address ? { location_address: location.location_address } : {}),
+        ...(location?.reverse_geocoded_address
+          ? { reverse_geocoded_address: location.reverse_geocoded_address }
+          : {}),
+      },
     },
   )
 }
@@ -291,6 +315,21 @@ export async function fetchCitizenGrievanceHistory(
   )
 }
 
+export async function autoTriageComplaint(
+  token: string,
+  complaintText: string,
+  preferredLanguage?: string,
+): Promise<AutoTriageResponse> {
+  return jsonRequest<AutoTriageResponse>('/api/v1/intake/auto-triage', {
+    method: 'POST',
+    token,
+    body: {
+      complaint_text: complaintText,
+      preferred_language: preferredLanguage ?? null,
+    },
+  })
+}
+
 export async function analyzeIntakeImages(
   token: string,
   files: File[],
@@ -332,4 +371,61 @@ export async function uploadCitizenEvidence(
     throw new ApiClientError(await parseErrorDetail(resp), resp.status)
   }
   return (await resp.json()) as CitizenEvidenceUploadResponse
+}
+
+export async function submitCitizenFollowUp(
+  token: string,
+  grievanceId: string,
+  answersJson: Record<string, unknown>,
+  idempotencyKey: string,
+): Promise<CitizenFollowUpResponse> {
+  return jsonRequest<CitizenFollowUpResponse>(
+    `/api/v1/grievances/${encodeURIComponent(grievanceId)}/follow-up`,
+    {
+      method: 'POST',
+      token,
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({ answers_json: answersJson }),
+    },
+  )
+}
+
+export interface ReverseGeocodeResult {
+  display_name: string | null
+  place: string
+  street: string
+  block: string
+  locality: string
+  taluka: string
+  city: string
+  district: string
+  state: string
+  postcode: string
+  country: string
+  attribution: string
+  cached: boolean
+}
+
+export async function reverseGeocodeCoordinates(
+  token: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<ReverseGeocodeResult> {
+  const qs = new URLSearchParams({
+    lat: String(lat),
+    lon: String(lon),
+  })
+  const resp = await fetchWithAuthRefresh(
+    `/api/v1/location/reverse?${qs.toString()}`,
+    {
+      method: 'GET',
+      signal,
+    },
+    token,
+  )
+  if (!resp.ok) {
+    throw new ApiClientError(await parseErrorDetail(resp), resp.status)
+  }
+  return (await resp.json()) as ReverseGeocodeResult
 }

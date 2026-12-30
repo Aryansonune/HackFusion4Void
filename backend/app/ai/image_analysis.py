@@ -1,13 +1,40 @@
 """Multimodal civic grievance image analysis and AI provenance risk assessment."""
 
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Literal
+import warnings
 
 from fastapi import HTTPException, status
+from PIL import Image, ImageOps, PngImagePlugin, UnidentifiedImageError
+
+from app.ai.image_authenticity import (
+    AuthenticityClassification,
+    AuthenticitySignal,
+    detect_image_authenticity,
+)
 
 MAX_INTAKE_IMAGES = 5
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_WIDTH = 8192
+MAX_IMAGE_HEIGHT = 8192
+MAX_IMAGE_PIXELS = 25_000_000
 ALLOWED_IMAGE_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/webp"})
+_PILLOW_FORMAT_TO_MIME: dict[str, str] = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "WEBP": "image/webp",
+}
+
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
+
+def _within_dimension_bounds(width: int, height: int) -> bool:
+    return (
+        0 < width <= MAX_IMAGE_WIDTH
+        and 0 < height <= MAX_IMAGE_HEIGHT
+        and (width * height) <= MAX_IMAGE_PIXELS
+    )
 
 AuthenticityStatus = Literal["LIKELY_AUTHENTIC", "INCONCLUSIVE", "SUSPECTED_AI_GENERATED"]
 ProvenanceRisk = Literal["LOW", "MEDIUM", "HIGH"]
@@ -43,16 +70,155 @@ class ImageAnalysisResult:
     confidence: float
     provenance_signals: list[str]
     advisory_note: str
+    classification: AuthenticityClassification = "UNCERTAIN"
+    ai_confidence: float = 0.5
+    human_review_required: bool = True
+    reason_codes: list[str] | None = None
+    authenticity_signals: list[AuthenticitySignal] | None = None
 
 
-def _sniff_image_type(data: bytes) -> str | None:
-    if len(data) >= 3 and data[:3] == b"\xff\xd8\xff":
-        return "image/jpeg"
-    if len(data) >= 8 and data[:8] == b"\x89PNG\r\n\x1a\n":
-        return "image/png"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
+def _verify_and_decode_with_pillow(
+    *,
+    filename: str,
+    claimed_content_type: str | None,
+    data: bytes,
+) -> tuple[str, Image.Image]:
+    """Verify format, dimensions, and decode full pixel data using Pillow."""
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Uploaded image '{filename}' is empty.",
+        )
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Image '{filename}' exceeds the 5 MB limit.",
+        )
+
+    normalized_claimed = (
+        claimed_content_type.split(";", 1)[0].strip().lower()
+        if claimed_content_type
+        else ""
+    )
+    if normalized_claimed and normalized_claimed not in ALLOWED_IMAGE_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Unsupported media type '{claimed_content_type}' for '{filename}'.",
+        )
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as probe:
+                fmt = (probe.format or "").upper()
+                detected_mime = _PILLOW_FORMAT_TO_MIME.get(fmt)
+                if detected_mime is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=(
+                            f"Unsupported or corrupted image '{filename}'. "
+                            "Only JPEG, PNG, and WebP are allowed."
+                        ),
+                    )
+                width, height = probe.size
+                if not _within_dimension_bounds(width, height):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=(
+                            f"Image '{filename}' dimensions ({width}x{height}) exceed "
+                            f"allowed limits ({MAX_IMAGE_WIDTH}x{MAX_IMAGE_HEIGHT}, {MAX_IMAGE_PIXELS} pixels)."
+                        ),
+                    )
+                probe.verify()
+
+            # Reopen after verify() to decode full pixel buffer via load().
+            with Image.open(BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as decoded:
+                decoded.load()
+                transposed = ImageOps.exif_transpose(decoded)
+                if transposed is not decoded:
+                    transposed.load()
+                    return detected_mime, transposed
+                return detected_mime, decoded.copy()
+    except HTTPException:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Image '{filename}' exceeds safe decompression limits.",
+        ) from exc
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, EOFError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Malformed or corrupted image data in '{filename}'.",
+        ) from exc
+    finally:
+        pass
+
+
+def sanitize_evidence_image(
+    *,
+    filename: str,
+    claimed_content_type: str | None,
+    data: bytes,
+) -> tuple[str, bytes]:
+    """Decode an image with Pillow and re-encode without EXIF/GPS/XMP/IPTC metadata."""
+    detected_mime, img = _verify_and_decode_with_pillow(
+        filename=filename,
+        claimed_content_type=claimed_content_type,
+        data=data,
+    )
+    normalized_claimed = (
+        claimed_content_type.split(";", 1)[0].strip().lower()
+        if claimed_content_type
+        else ""
+    )
+    if normalized_claimed and normalized_claimed != detected_mime:
+        img.close()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"Declared MIME type '{normalized_claimed}' does not match "
+                f"actual image signature '{detected_mime}' for '{filename}'."
+            ),
+        )
+
+    out = BytesIO()
+    try:
+        if detected_mime == "image/jpeg":
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            img.save(out, format="JPEG", quality=92, optimize=True)
+        elif detected_mime == "image/png":
+            img.save(
+                out,
+                format="PNG",
+                optimize=True,
+                pnginfo=PngImagePlugin.PngInfo(),
+            )
+        elif detected_mime == "image/webp":
+            if img.mode == "P":
+                img = img.convert("RGBA" if img.info.get("transparency") is not None else "RGB")
+            img.save(out, format="WEBP", quality=90)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Unsupported image type for '{filename}'.",
+            )
+    finally:
+        img.close()
+
+    sanitized = out.getvalue()
+    if not sanitized:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Failed to sanitize image '{filename}'.",
+        )
+    if len(sanitized) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Sanitized image '{filename}' exceeds the 5 MB limit.",
+        )
+    return detected_mime, sanitized
 
 
 def _suggest_from_hints(filename: str, description: str | None) -> tuple[str, list[str], str | None]:
@@ -106,68 +272,52 @@ def analyze_evidence_image(
     claimed_content_type: str | None,
     data: bytes,
     description: str | None = None,
+    sanitized_payload: tuple[str, bytes] | None = None,
 ) -> ImageAnalysisResult:
-    """Validate an uploaded image and produce multimodal summary + safe provenance risk assessment."""
-    if not data:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Uploaded image '{filename}' is empty.",
-        )
-    if len(data) > MAX_IMAGE_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=f"Image '{filename}' exceeds the 5 MB limit.",
+    """Validate an uploaded image and produce multimodal summary + Phase 4 layered authenticity assessment."""
+    if sanitized_payload is not None:
+        sniffed, sanitized_bytes = sanitized_payload
+    else:
+        sniffed, sanitized_bytes = sanitize_evidence_image(
+            filename=filename,
+            claimed_content_type=claimed_content_type,
+            data=data,
         )
 
-    sniffed = _sniff_image_type(data)
-    if sniffed is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Unsupported or corrupted image '{filename}'. Only JPEG, PNG, and WebP are allowed.",
-        )
-    if claimed_content_type and claimed_content_type.lower() not in ALLOWED_IMAGE_MIME_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Unsupported media type '{claimed_content_type}' for '{filename}'.",
-        )
+    auth_result = detect_image_authenticity(
+        original_data=data,
+        sanitized_data=sanitized_bytes,
+        mime_type=sniffed,
+        description=description,
+    )
 
-    lower_head = data[:65536].lower()
-    matched_markers = [
-        marker.decode("utf-8", errors="ignore")
-        for marker in _AI_SOFTWARE_MARKERS
-        if marker in lower_head
-    ]
-    has_exif = sniffed == "image/jpeg" and b"exif" in lower_head
-
-    if matched_markers:
+    if auth_result.classification == "LIKELY_AI_GENERATED":
         auth_status: AuthenticityStatus = "SUSPECTED_AI_GENERATED"
         risk: ProvenanceRisk = "HIGH"
-        confidence = 0.78
-        signals = [f"Embedded generator/provenance metadata marker detected: {', '.join(matched_markers)}."]
-    elif has_exif:
+    elif auth_result.classification == "REAL":
         auth_status = "LIKELY_AUTHENTIC"
         risk = "LOW"
-        confidence = 0.72
-        signals = ["Camera EXIF metadata header present; no synthetic-generator markers found."]
     else:
         auth_status = "INCONCLUSIVE"
         risk = "MEDIUM"
-        confidence = 0.45
-        signals = [
-            "EXIF camera metadata is absent or stripped (common in messaging apps/screenshots); authenticity cannot be determined conclusively."
-        ]
 
+    signals = [s.summary for s in auth_result.signals]
     summary, tags, category_hint = _suggest_from_hints(filename, description)
     return ImageAnalysisResult(
         filename=filename,
         content_type=sniffed,
-        size_bytes=len(data),
+        size_bytes=len(sanitized_bytes),
         visual_summary=summary,
         detected_issue_tags=tags,
         suggested_category_hint=category_hint,
         authenticity_status=auth_status,
         provenance_risk=risk,
-        confidence=confidence,
+        confidence=auth_result.ai_confidence,
         provenance_signals=signals,
         advisory_note=ADVISORY_DISCLAIMER,
+        classification=auth_result.classification,
+        ai_confidence=auth_result.ai_confidence,
+        human_review_required=auth_result.human_review_required,
+        reason_codes=auth_result.reason_codes,
+        authenticity_signals=auth_result.signals,
     )

@@ -12,6 +12,7 @@ import uuid
 import jwt
 from jwt import InvalidTokenError
 from pwdlib import PasswordHash
+from pwdlib.exceptions import PwdlibError
 from pwdlib.hashers.argon2 import Argon2Hasher
 
 from app.config import settings
@@ -76,7 +77,7 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
     with argon2_execution_slot():
         try:
             return bool(_password_hasher.verify(plain_password, password_hash))
-        except Exception:
+        except (PwdlibError, ValueError):
             return False
 
 

@@ -1,4 +1,4 @@
-import './OfficerIdCard.css'
+import './OfficerIDCard.css'
 
 interface OfficerIdCardProps {
   name: string

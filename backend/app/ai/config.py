@@ -22,7 +22,7 @@ class AIConfig(BaseModel):
 
     provider: AIProviderName = AIProviderName.GEMINI
     gemini_api_key: SecretStr | None = None
-    default_model: str = Field(default="gemini-2.5-flash", min_length=2, max_length=64)
+    default_model: str = Field(default="gemini-3.5-flash-lite", min_length=2, max_length=64)
     approved_models: tuple[str, ...] = ()
     request_timeout_seconds: float = Field(default=15.0, ge=0.1, le=120.0)
     max_retries: int = Field(default=2, ge=0, le=5)

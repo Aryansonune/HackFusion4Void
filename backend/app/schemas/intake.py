@@ -3,10 +3,10 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.ai.speech.contracts import SpeechLanguageCapability, SpeechLanguageSupportStatus
-from app.models.grievance import GrievanceLanguage
+from app.models.grievance import GrievanceLanguage, LocationSource
 from app.models.intake_draft import (
     INTAKE_LANGUAGE_CODES,
     IntakeDraftStatus,
@@ -15,6 +15,7 @@ from app.models.intake_draft import (
     IntakeUrgencyLevel,
 )
 from app.schemas.auth import validate_non_blank_text
+from app.schemas.grievance import clean_optional_text, validate_location_consistency
 from app.schemas.grievance import GrievanceCitizenResponse
 
 
@@ -144,6 +145,12 @@ class IntakeConfirmSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirm_submission: StrictBool
+    location_source: LocationSource | None = None
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+    location_accuracy_m: float | None = Field(default=None, gt=0.0, le=100000.0)
+    location_address: str | None = Field(default=None, max_length=1000)
+    reverse_geocoded_address: str | None = Field(default=None, max_length=1000)
 
     @field_validator("confirm_submission")
     @classmethod
@@ -153,6 +160,22 @@ class IntakeConfirmSubmitRequest(BaseModel):
                 "Explicit citizen confirmation (confirm_submission=true) is required."
             )
         return value
+
+    @field_validator("location_address", "reverse_geocoded_address", mode="before")
+    @classmethod
+    def _clean_optional_location_text(cls, value: object) -> object:
+        return clean_optional_text(value)
+
+    @model_validator(mode="after")
+    def _validate_location_consistency(self) -> "IntakeConfirmSubmitRequest":
+        validate_location_consistency(
+            location_source=self.location_source,
+            latitude=self.latitude,
+            longitude=self.longitude,
+            location_accuracy_m=self.location_accuracy_m,
+            location_address=self.location_address,
+        )
+        return self
 
 
 class IntakeTurnResponse(BaseModel):
@@ -230,6 +253,15 @@ class IntakeConfirmSubmitResponse(BaseModel):
     is_idempotent_replay: bool
 
 
+class AuthenticitySignalResponse(BaseModel):
+    """Explainable signal from one Phase 4 authenticity detection layer."""
+
+    layer: Literal["metadata", "pixel_frequency", "vision", "fusion"]
+    score: float | None = None
+    summary: str
+    limitation: str
+
+
 class IntakeImageAnalysisItem(BaseModel):
     """Multimodal summary and probabilistic provenance assessment for one uploaded image."""
 
@@ -244,6 +276,11 @@ class IntakeImageAnalysisItem(BaseModel):
     confidence: float
     provenance_signals: list[str]
     advisory_note: str
+    classification: Literal["REAL", "UNCERTAIN", "LIKELY_AI_GENERATED"] = "UNCERTAIN"
+    ai_confidence: float = 0.5
+    human_review_required: bool = True
+    reason_codes: list[str] = Field(default_factory=list)
+    signals: list[AuthenticitySignalResponse] = Field(default_factory=list)
 
 
 class IntakeImageAnalysisResponse(BaseModel):
@@ -255,14 +292,20 @@ class IntakeImageAnalysisResponse(BaseModel):
 
 
 class CitizenEvidenceUploadItem(BaseModel):
-    """Persisted citizen evidence image metadata."""
+    """Persisted citizen evidence image metadata (omits filesystem paths and storage keys)."""
 
     evidence_id: str
     file_name: str
     content_type: str
     file_size_bytes: int
+    sha256: str
+    created_at: datetime
     authenticity_status: str
     provenance_risk: str
+    classification: Literal["REAL", "UNCERTAIN", "LIKELY_AI_GENERATED"] = "UNCERTAIN"
+    ai_confidence: float = 0.5
+    human_review_required: bool = True
+    reason_codes: list[str] = Field(default_factory=list)
 
 
 class CitizenEvidenceUploadResponse(BaseModel):

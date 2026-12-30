@@ -186,7 +186,7 @@ def compare_evaluation_runs(
 
 def _mock_output_for_case(case: SyntheticEvalCase, authorized_chunks: list[str]) -> MockStep:
     if case.simulate_invalid_output:
-        return MockStep(payload={"invalid": "missing required fields"}, resolved_model="gemini-2.5-flash")
+        return MockStep(payload={"invalid": "missing required fields"}, resolved_model="gemini-3.5-flash-lite")
     if not case.expected_citation_valid:
         cited = ["CHUNK-FABRICATED-999"]
     else:
@@ -216,7 +216,7 @@ def _mock_output_for_case(case: SyntheticEvalCase, authorized_chunks: list[str])
             uncertainty_note="Synthetic evaluation output; requires officer review.",
             insufficient_evidence=insufficient,
         ),
-        resolved_model="gemini-2.5-flash",
+        resolved_model="gemini-3.5-flash-lite",
     )
 
 

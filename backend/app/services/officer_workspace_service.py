@@ -46,6 +46,10 @@ from app.schemas.officer_workspace import (
     OfficerHandoverReportResponse,
 )
 from app.services.audit_service import add_success_audit, record_business_failure_audit
+from app.services.evidence_policy_validator import (
+    format_evidence_description,
+    validate_evidence_stage_param,
+)
 
 EVIDENCE_STORAGE_DIR = ROOT_DIR / "data" / "evidence"
 MAX_EVIDENCE_BYTES = 5 * 1024 * 1024
@@ -79,6 +83,7 @@ class _OfficerNoteMetadata(AuditMetadataBase):
 class _OfficerEvidenceMetadata(AuditMetadataBase):
     size_bytes: int
     sha256: str
+    evidence_stage: str | None = None
     outcome_reason: str
 
 
@@ -378,8 +383,11 @@ def upload_grievance_evidence(
     grievance_id: str,
     file: UploadFile,
     description: str | None = None,
+    evidence_stage: str | None = None,
 ) -> GrievanceEvidence:
     _require_officer_grievance_access(db, officer=officer, grievance_id=grievance_id)
+    normalized_stage = validate_evidence_stage_param(evidence_stage)
+    formatted_description = format_evidence_description(description, normalized_stage)
     raw_name = Path(file.filename or "evidence.bin").name
     ext = Path(raw_name).suffix.lower()
     if ext not in ALLOWED_EVIDENCE_EXTENSIONS:
@@ -412,7 +420,7 @@ def upload_grievance_evidence(
         size_bytes=len(content),
         sha256=hashlib.sha256(content).hexdigest(),
         storage_key=storage_key,
-        description=description.strip()[:500] if description else None,
+        description=formatted_description,
         created_at=utc_now(),
     )
     db.add(record)
@@ -424,7 +432,12 @@ def upload_grievance_evidence(
         resource_type=AuditResourceType.GRIEVANCE,
         resource_id=grievance_id,
         correlation_id=get_correlation_id(),
-        metadata={"size_bytes": len(content), "sha256": record.sha256, "outcome_reason": "uploaded"},
+        metadata={
+            "size_bytes": len(content),
+            "sha256": record.sha256,
+            "evidence_stage": normalized_stage,
+            "outcome_reason": "uploaded",
+        },
     )
     db.commit()
     db.refresh(record)

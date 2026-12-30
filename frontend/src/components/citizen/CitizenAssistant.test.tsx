@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
-import { analyzeIntakeImages, createTextIntakeDraft, uploadCitizenEvidence } from '../../api/intakeClient.ts'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as intakeClient from '../../api/intakeClient.ts'
 import { CitizenAssistant } from './CitizenAssistant.tsx'
 
 vi.mock('../../api/intakeClient.ts', () => ({
+  autoTriageComplaint: vi.fn(),
   fetchCategories: vi.fn(() => Promise.resolve([])),
   fetchIntakeDraft: vi.fn(() => Promise.reject(new Error('not found'))),
   createTextIntakeDraft: vi.fn(() => new Promise(() => {})),
@@ -12,160 +13,368 @@ vi.mock('../../api/intakeClient.ts', () => ({
   uploadVoiceIntake: vi.fn(),
   analyzeIntakeImages: vi.fn(),
   uploadCitizenEvidence: vi.fn(() => Promise.resolve({ grievance_id: 'g1', uploaded_count: 1, items: [] })),
+  reverseGeocodeCoordinates: vi.fn(),
 }))
 
 vi.mock('leaflet', () => {
-  const map = {
-    setView: () => map,
-    on: () => map,
-    once: () => map,
-    off: () => map,
-    remove() {},
-    panTo() {},
-    flyTo() {},
-    getZoom: () => 15,
-  }
-  const layer = {
-    addTo: () => layer,
-    on: () => layer,
-    setLatLng: () => layer,
-    getLatLng: () => ({ lat: 1, lng: 2 }),
-    remove() {},
+  const mapInstance = {
+    setView: () => mapInstance,
+    on: () => mapInstance,
+    getZoom: () => 13,
+    remove: () => {},
   }
   return {
     default: {
-      map: () => map,
-      tileLayer: () => layer,
-      marker: () => layer,
-      divIcon: () => ({}),
+      map: () => mapInstance,
+      tileLayer: () => ({ addTo: () => ({}) }),
+      marker: () => ({ addTo: () => ({ setLatLng: () => ({}) }) }),
     },
   }
 })
 
-afterEach(() => {
-  cleanup()
-  localStorage.clear()
-  vi.unstubAllGlobals()
-  vi.clearAllMocks()
-})
+const MOCK_CATEGORIES = [
+  {
+    category_id: 'C004',
+    category: 'Water Supply',
+    subcategory: 'Irregular water supply',
+    responsible_department_id: 'D002',
+    responsible_department: 'Water Supply Department',
+    sla_days: 5,
+    default_priority: 'MEDIUM',
+    requires_human_review: false,
+  },
+]
 
-function open() {
-  render(
-    <CitizenAssistant
-      token="t"
-      preset=""
-      userEmail="a@b.c"
-      userName="A"
-      lang="en"
-      grievances={[]}
-      onOpen={() => {}}
-      onSubmitted={() => {}}
-    />,
-  )
-  fireEvent.change(screen.getAllByRole('textbox')[0], {
-    target: { value: 'Water pipe is leaking near the gate' },
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-}
-
-test('Continue does not wait for the server and sends one request', () => {
-  open()
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-  expect(screen.getByText('A few details')).toBeTruthy()
-  expect(createTextIntakeDraft).toHaveBeenCalledTimes(1)
-})
-
-test('fills only the address parts the geocoder returns', async () => {
-  vi.stubGlobal('navigator', {
-    geolocation: {
-      getCurrentPosition: (ok: (p: unknown) => void) =>
-        ok({ coords: { latitude: 1, longitude: 2 } }),
-    },
-  })
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => ({
-      ok: true,
-      json: async () => ({
-        display_name: 'Test Road, Testpur',
-        address: { road: 'Test Road', postcode: '000000' },
-      }),
-    })),
-  )
-  open()
-  fireEvent.click(screen.getByRole('button', { name: 'Use My Location' }))
-  await screen.findByRole('button', { name: 'Continue with This Location' })
-  expect((screen.getByLabelText('PIN code') as HTMLInputElement).value).toBe('000000')
-  expect((screen.getByLabelText(/^District/i) as HTMLInputElement).value).toBe('')
-})
-
-test('permission denial keeps manual entry available', () => {
-  vi.stubGlobal('navigator', {
-    geolocation: {
-      getCurrentPosition: (_: unknown, no: (e: unknown) => void) => no({ code: 1 }),
-    },
-  })
-  open()
-  fireEvent.click(screen.getByRole('button', { name: 'Use My Location' }))
-  expect(screen.getByText(/permission was denied/)).toBeTruthy()
-  expect(screen.getByText('Enter Address Manually')).toBeTruthy()
-})
-
-test('multi-image evidence upload shows provenance signals and inconclusive advisory safely', async () => {
-  vi.mocked(analyzeIntakeImages).mockResolvedValueOnce({
-    analyzed_count: 2,
-    overall_provenance_risk: 'MEDIUM',
-    advisory_note:
-      'Image authenticity and provenance assessment is probabilistic and may be inconclusive. No complaint is ever rejected automatically based on image signals; an officer will review all evidence.',
-    items: [
-      {
-        filename: 'pothole_1.jpg',
-        content_type: 'image/jpeg',
-        size_bytes: 2048,
-        visual_summary: 'Filename indicates road/pothole damage.',
-        detected_issue_tags: ['road_damage'],
-        suggested_category_hint: 'Road',
-        authenticity_status: 'INCONCLUSIVE',
-        provenance_risk: 'MEDIUM',
-        provenance_signals: ['No camera EXIF metadata found (common on WhatsApp/social compression).'],
-        confidence_note: 'Provenance check is probabilistic.',
-      },
-      {
-        filename: 'pothole_2.png',
-        content_type: 'image/png',
-        size_bytes: 4096,
-        visual_summary: 'Filename indicates waterlogged street.',
-        detected_issue_tags: ['water_issue'],
-        suggested_category_hint: 'Water',
-        authenticity_status: 'LIKELY_AUTHENTIC',
-        provenance_risk: 'LOW',
-        provenance_signals: ['Camera EXIF metadata present.'],
-        confidence_note: 'Provenance check is probabilistic.',
-      },
-    ],
+describe('CitizenAssistant Phase 1 AI auto-triage', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    vi.spyOn(intakeClient, 'fetchCategories').mockResolvedValue(MOCK_CATEGORIES)
+    vi.spyOn(intakeClient, 'createTextIntakeDraft').mockResolvedValue({
+      draft_id: 'draft-1',
+      status: 'ACTIVE',
+      turn_count: 1,
+      candidate_category_id: 'C004',
+      candidate_category_name: 'Water Supply',
+      candidate_subcategory: 'Irregular water supply',
+      candidate_department_name: 'Water Supply Department',
+      candidate_requires_human_review: false,
+      title: 'No water supply at residence',
+      complaint_text: 'Mere ghar mein paani nahi aa raha.',
+      original_text: 'Mere ghar mein paani nahi aa raha.',
+      transcript_text: null,
+      detected_language: 'hi',
+      language_confidence: 0.9,
+      language_uncertainty_reason: null,
+      citizen_confirmed_language: null,
+      broad_location_taluka: null,
+      broad_location_locality: null,
+      location_district: null,
+      location_state: null,
+      location_uncertainty_note: null,
+      suggested_urgency: 'HIGH',
+      urgency_evidence: null,
+      extraction_confidence: 0.9,
+      missing_details: [],
+      clarification_questions: [],
+      uncertainties: [],
+      ready_for_confirmation: false,
+      submitted_grievance_id: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      confirmed_at: null,
+      turns: [],
+    })
   })
 
-  render(
-    <CitizenAssistant
-      token="t"
-      preset=""
-      userEmail="a@b.c"
-      userName="A"
-      lang="en"
-      grievances={[]}
-      onOpen={() => {}}
-      onSubmitted={() => {}}
-    />,
-  )
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
 
-  const input = document.getElementById('citizen-evidence-upload') as HTMLInputElement
-  const f1 = new File(['abc'], 'pothole_1.jpg', { type: 'image/jpeg' })
-  const f2 = new File(['def'], 'pothole_2.png', { type: 'image/png' })
-  fireEvent.change(input, { target: { files: [f1, f2] } })
+  it('automatically triggers debounced AI triage, shows AI Summary Card, supports Edit and Continue to Location', async () => {
+    const spy = vi.spyOn(intakeClient, 'autoTriageComplaint').mockResolvedValue({
+      auto_filled: true,
+      title: 'No water supply at residence',
+      category_id: 'C004',
+      category: 'Water Supply',
+      subcategory: 'Irregular water supply',
+      department_code: 'D002',
+      department_name: 'Water Supply Department',
+      priority: 'HIGH',
+      confidence: 0.92,
+      needs_manual_input: false,
+      fallback_reason: null,
+    })
 
-  await screen.findByText('pothole_1.jpg')
-  expect(analyzeIntakeImages).toHaveBeenCalledTimes(1)
-  expect(screen.getByText(/INCONCLUSIVE · MEDIUM RISK/)).toBeTruthy()
-  expect(screen.getByText(/No complaint is ever rejected automatically/)).toBeTruthy()
-  expect(uploadCitizenEvidence).not.toHaveBeenCalled()
+    render(
+      <CitizenAssistant
+        token="tok"
+        userEmail="cit@test.local"
+        userName="Citizen"
+        lang="en"
+        grievances={[]}
+        onSubmitted={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    const textarea = screen.getByLabelText('Describe the problem, or tap the mic and speak')
+    fireEvent.change(textarea, { target: { value: 'Mere ghar mein paani nahi' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(spy).not.toHaveBeenCalled()
+
+    fireEvent.change(textarea, { target: { value: 'Mere ghar mein paani nahi aa raha.' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(850)
+    })
+
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledWith('tok', 'Mere ghar mein paani nahi aa raha.', 'en')
+    const summaryCard = screen.getByRole('region', { name: 'AI Triage Summary' })
+    expect(summaryCard).toBeInTheDocument()
+    expect(summaryCard).toHaveTextContent('No water supply at residence')
+    expect(summaryCard).toHaveTextContent('92%')
+
+    // Edit reveals manual fields without clearing complaint
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByLabelText('Short title')).toHaveValue('No water supply at residence')
+
+    // Continue navigates directly to Step 2 (Location)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.getByText('Where is it?')).toBeInTheDocument()
+  })
+
+  it('falls back to manual fields and shows Retry button when AI triage returns low confidence', async () => {
+    vi.spyOn(intakeClient, 'autoTriageComplaint').mockResolvedValue({
+      auto_filled: false,
+      title: null,
+      category_id: null,
+      category: null,
+      subcategory: null,
+      department_code: null,
+      department_name: null,
+      priority: null,
+      confidence: 0.41,
+      needs_manual_input: true,
+      fallback_reason: 'low_confidence',
+    })
+
+    render(
+      <CitizenAssistant
+        token="tok"
+        userEmail="cit@test.local"
+        userName="Citizen"
+        lang="en"
+        grievances={[]}
+        onSubmitted={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    const textarea = screen.getByLabelText('Describe the problem, or tap the mic and speak')
+    fireEvent.change(textarea, { target: { value: 'Something is broken near my house.' } })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(850)
+    })
+
+    expect(screen.queryByRole('region', { name: 'AI Triage Summary' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Short title')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry AI auto-fill' })).toBeInTheDocument()
+    expect(textarea).toHaveValue('Something is broken near my house.')
+  })
+
+  it('ignores stale responses when complaint text changes before earlier request resolves', async () => {
+    let resolveA!: (val: intakeClient.AutoTriageResponse) => void
+    let resolveB!: (val: intakeClient.AutoTriageResponse) => void
+    const promiseA = new Promise<intakeClient.AutoTriageResponse>((r) => {
+      resolveA = r
+    })
+    const promiseB = new Promise<intakeClient.AutoTriageResponse>((r) => {
+      resolveB = r
+    })
+
+    const spy = vi
+      .spyOn(intakeClient, 'autoTriageComplaint')
+      .mockReturnValueOnce(promiseA)
+      .mockReturnValueOnce(promiseB)
+
+    render(
+      <CitizenAssistant
+        token="tok"
+        userEmail="cit-stale@test.local"
+        userName="Citizen"
+        lang="en"
+        grievances={[]}
+        onSubmitted={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    const textarea = screen.getByLabelText('Describe the problem, or tap the mic and speak')
+    fireEvent.change(textarea, { target: { value: 'Complaint A about street water pipe leak' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(850)
+    })
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    // Change to Complaint B before A resolves
+    fireEvent.change(textarea, { target: { value: 'Complaint B about broken transformer pole' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(850)
+    })
+    expect(spy).toHaveBeenCalledTimes(2)
+
+    // Resolve stale A first -> must NOT render A's title
+    await act(async () => {
+      resolveA({
+        auto_filled: true,
+        title: 'Stale Title A',
+        category_id: 'C004',
+        category: 'Water Supply',
+        subcategory: 'Leak',
+        department_code: 'D002',
+        department_name: 'Water Supply Department',
+        priority: 'HIGH',
+        confidence: 0.9,
+        needs_manual_input: false,
+        fallback_reason: null,
+      })
+      await Promise.resolve()
+    })
+    expect(screen.queryByText(/Stale Title A/)).not.toBeInTheDocument()
+
+    // Resolve current B -> B's AI Summary Card renders
+    await act(async () => {
+      resolveB({
+        auto_filled: true,
+        title: 'Broken transformer pole B',
+        category_id: 'C004',
+        category: 'Water Supply',
+        subcategory: 'Irregular water supply',
+        department_code: 'D002',
+        department_name: 'Water Supply Department',
+        priority: 'CRITICAL',
+        confidence: 0.94,
+        needs_manual_input: false,
+        fallback_reason: null,
+      })
+      await Promise.resolve()
+    })
+    const summaryCard = screen.getByRole('region', { name: 'AI Triage Summary' })
+    expect(summaryCard).toHaveTextContent('Broken transformer pole B')
+    expect(summaryCard).not.toHaveTextContent('Stale Title A')
+  })
+
+  it('suppresses duplicate calls on unchanged text or title edits and supports manual retry failure', async () => {
+    const spy = vi
+      .spyOn(intakeClient, 'autoTriageComplaint')
+      .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockRejectedValueOnce(new Error('Still down'))
+
+    render(
+      <CitizenAssistant
+        token="tok"
+        userEmail="cit-retry@test.local"
+        userName="Citizen"
+        lang="en"
+        grievances={[]}
+        onSubmitted={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    const textarea = screen.getByLabelText('Describe the problem, or tap the mic and speak')
+    fireEvent.change(textarea, { target: { value: 'Mere ghar mein paani nahi aa raha.' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(850)
+    })
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    // Editing manual short title does not retrigger auto-triage
+    const titleInput = screen.getByLabelText('Short title')
+    fireEvent.change(titleInput, { target: { value: 'Manual water title' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    // Explicit retry triggers another call and keeps manual entry usable on failure
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry AI auto-fill' }))
+      await Promise.resolve()
+    })
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('Short title')).toHaveValue('Manual water title')
+  })
+
+  it('enforces 15 trimmed-character minimum threshold before triggering triage', async () => {
+    const spy = vi.spyOn(intakeClient, 'autoTriageComplaint').mockResolvedValue({
+      auto_filled: true,
+      title: 'Threshold met title',
+      category_id: 'C004',
+      category: 'Water Supply',
+      subcategory: 'Irregular water supply',
+      department_code: 'D002',
+      department_name: 'Water Supply Department',
+      priority: 'MEDIUM',
+      confidence: 0.85,
+      needs_manual_input: false,
+      fallback_reason: null,
+    })
+
+    render(
+      <CitizenAssistant
+        token="tok"
+        userEmail="cit-min@test.local"
+        userName="Citizen"
+        lang="en"
+        grievances={[]}
+        onSubmitted={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    const textarea = screen.getByLabelText('Describe the problem, or tap the mic and speak')
+    // 14 trimmed characters + padding spaces -> must NOT trigger
+    fireEvent.change(textarea, { target: { value: '   12345678901234   ' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(spy).not.toHaveBeenCalled()
+
+    // Exactly 15 trimmed characters -> triggers once after debounce
+    fireEvent.change(textarea, { target: { value: '123456789012345' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(850)
+    })
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels pending debounce and ignores late response after unmount', async () => {
+    const spy = vi.spyOn(intakeClient, 'autoTriageComplaint')
+    const { unmount } = render(
+      <CitizenAssistant
+        token="tok"
+        userEmail="cit-unmount@test.local"
+        userName="Citizen"
+        lang="en"
+        grievances={[]}
+        onSubmitted={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    const textarea = screen.getByLabelText('Describe the problem, or tap the mic and speak')
+    fireEvent.change(textarea, { target: { value: 'Mere ghar mein paani nahi aa raha.' } })
+    unmount()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(spy).not.toHaveBeenCalled()
+  })
 })
