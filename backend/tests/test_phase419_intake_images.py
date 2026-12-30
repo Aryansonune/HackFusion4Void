@@ -2,11 +2,13 @@
 
 from collections.abc import Generator
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from PIL import Image, PngImagePlugin
 import pytest
 
 from app.api.deps import get_db
@@ -20,10 +22,38 @@ from app.models import DepartmentDirectory, Grievance, GrievanceCategoryMaster, 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 TEST_JWT_SECRET = "test-only-phase419-intake-images-jwt-secret-32b!"
 
-# Minimal valid image byte headers for JPEG (with/without EXIF), PNG, and WebP
-JPEG_WITH_EXIF = b"\xff\xd8\xff\xe1\x00\x10Exif\x00\x00MM\x00*\x00\x00\x00\x08\xff\xd9"
-PNG_CLEAN = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
-PNG_AI_MARKER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x10tEXtSoftware\x00ComfyUI\x00\x00"
+def _make_jpeg_with_exif() -> bytes:
+    buf = BytesIO()
+    exif = Image.Exif()
+    exif[271] = "TestCam"
+    exif[272] = "Cam-1"
+    exif[36867] = "2026:12:30 01:00:00"
+    img = Image.new("RGB", (32, 32))
+    px = img.load()
+    for y in range(32):
+        for x in range(32):
+            px[x, y] = ((x * 37 + y * 17) % 256, (x * 13 + y * 53) % 256, (x * 29 + y * 41) % 256)
+    img.save(buf, format="JPEG", quality=92, exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def _make_png_clean() -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (16, 16), color=(80, 120, 160)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_png_ai_marker() -> bytes:
+    buf = BytesIO()
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Software", "ComfyUI")
+    Image.new("RGB", (16, 16), color=(100, 100, 100)).save(buf, format="PNG", pnginfo=info)
+    return buf.getvalue()
+
+
+JPEG_WITH_EXIF = _make_jpeg_with_exif()
+PNG_CLEAN = _make_png_clean()
+PNG_AI_MARKER = _make_png_ai_marker()
 
 
 def _make_alembic_config(database_url: str) -> Config:
@@ -76,6 +106,7 @@ def image_intake_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_JWT_SECRET)
     monkeypatch.setattr(settings, "database_url", db_url)
+    monkeypatch.setattr(settings, "ai_provider", "mock")
     reset_rate_limiters()
     configure_argon2_concurrency(settings.argon2_max_concurrency)
 
