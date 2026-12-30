@@ -98,7 +98,7 @@ def _make_execution(
 
 def _make_request(
     *,
-    model_name: str | None = "gemini-2.5-flash",
+    model_name: str | None = "gemini-3.5-flash-lite",
     user_content: str = "Redacted complaint: broken streetlamp near Ward 14.",
     execution: AgentExecutionMetadata | None = None,
     timeout_seconds: float | None = 5.0,
@@ -117,25 +117,25 @@ def test_ai_config_fail_closed_and_secret_protection() -> None:
     app_cfg = Settings(
         ai_provider="gemini",
         gemini_api_key="AIzaSyFakeSecretValueNeverLog1234567890",
-        ai_default_model="gemini-2.5-flash",
-        ai_approved_models=["gemini-2.5-flash"],
-        approved_audit_model_names=["gemini-2.5-flash"],
+        ai_default_model="gemini-3.5-flash-lite",
+        ai_approved_models=["gemini-3.5-flash-lite"],
+        approved_audit_model_names=["gemini-3.5-flash-lite"],
     )
     ai_cfg = build_ai_config(app_cfg)
 
     assert "AIzaSyFakeSecretValueNeverLog" not in repr(app_cfg)
     assert "AIzaSyFakeSecretValueNeverLog" not in repr(ai_cfg)
-    assert is_model_approved("gemini-2.5-flash", ai_cfg) is True
+    assert is_model_approved("gemini-3.5-flash-lite", ai_cfg) is True
     assert is_model_approved("unapproved-model", ai_cfg) is False
     assert ai_cfg.require_gemini_api_key() == "AIzaSyFakeSecretValueNeverLog1234567890"
 
     empty_allowlist_cfg = AIConfig(provider=AIProviderName.MOCK, approved_models=())
-    assert is_model_approved("gemini-2.5-flash", empty_allowlist_cfg) is False
+    assert is_model_approved("gemini-3.5-flash-lite", empty_allowlist_cfg) is False
 
     missing_key_cfg = AIConfig(
         provider=AIProviderName.GEMINI,
         gemini_api_key=None,
-        approved_models=("gemini-2.5-flash",),
+        approved_models=("gemini-3.5-flash-lite",),
     )
     with pytest.raises(AIConfigurationError, match="GEMINI_API_KEY is required"):
         missing_key_cfg.require_gemini_api_key()
@@ -143,7 +143,7 @@ def test_ai_config_fail_closed_and_secret_protection() -> None:
     placeholder_cfg = AIConfig(
         provider=AIProviderName.GEMINI,
         gemini_api_key="replace-with-gemini-api-key",
-        approved_models=("gemini-2.5-flash",),
+        approved_models=("gemini-3.5-flash-lite",),
     )
     with pytest.raises(AIConfigurationError, match="placeholder"):
         placeholder_cfg.require_gemini_api_key()
@@ -185,8 +185,8 @@ def test_gateway_mock_provider_success_and_telemetry() -> None:
     tracker = AITelemetryTracker(enabled=True)
     cfg = AIConfig(
         provider=AIProviderName.MOCK,
-        default_model="gemini-2.5-flash",
-        approved_models=("gemini-2.5-flash",),
+        default_model="gemini-3.5-flash-lite",
+        approved_models=("gemini-3.5-flash-lite",),
         max_retries=2,
     )
     gateway = LLMGateway(config=cfg, provider=provider, telemetry=tracker, sleep_fn=lambda _: None)
@@ -217,8 +217,8 @@ def test_gateway_rejects_unapproved_model_before_provider_invocation() -> None:
     tracker = AITelemetryTracker(enabled=True)
     cfg = AIConfig(
         provider=AIProviderName.MOCK,
-        default_model="gemini-2.5-flash",
-        approved_models=("gemini-2.5-flash",),
+        default_model="gemini-3.5-flash-lite",
+        approved_models=("gemini-3.5-flash-lite",),
     )
     gateway = LLMGateway(config=cfg, provider=provider, telemetry=tracker)
 
@@ -247,7 +247,7 @@ def test_gateway_retries_only_transient_errors_with_exponential_backoff() -> Non
     tracker = AITelemetryTracker(enabled=True)
     cfg = AIConfig(
         provider=AIProviderName.MOCK,
-        approved_models=("gemini-2.5-flash",),
+        approved_models=("gemini-3.5-flash-lite",),
         max_retries=2,
         retry_base_delay_seconds=0.5,
         retry_max_delay_seconds=0.75,
@@ -304,7 +304,7 @@ def test_gateway_never_retries_non_retryable_errors_and_sanitizes_secrets(
     tracker = AITelemetryTracker(enabled=True)
     cfg = AIConfig(
         provider=AIProviderName.MOCK,
-        approved_models=("gemini-2.5-flash",),
+        approved_models=("gemini-3.5-flash-lite",),
         max_retries=3,
         retry_base_delay_seconds=1.0,
     )
@@ -338,7 +338,7 @@ def test_telemetry_failure_does_not_break_gateway_execution() -> None:
             )
         ]
     )
-    cfg = AIConfig(provider=AIProviderName.MOCK, approved_models=("gemini-2.5-flash",))
+    cfg = AIConfig(provider=AIProviderName.MOCK, approved_models=("gemini-3.5-flash-lite",))
     gateway = LLMGateway(config=cfg, provider=provider, telemetry=tracker)
 
     response = gateway.execute_structured(_make_request())
@@ -360,7 +360,7 @@ def test_gemini_provider_with_mocked_google_genai_sdk() -> None:
                     topic="drainage", confidence=0.91, needs_human_review=False
                 ),
                 text='{"topic":"drainage","confidence":0.91,"needs_human_review":false}',
-                model_version="gemini-2.5-flash",
+                model_version="gemini-3.5-flash-lite",
                 usage_metadata=SimpleNamespace(
                     prompt_token_count=40,
                     candidates_token_count=15,
@@ -383,7 +383,7 @@ def test_gemini_provider_with_mocked_google_genai_sdk() -> None:
     cfg = AIConfig(
         provider=AIProviderName.GEMINI,
         gemini_api_key="AIzaSyFakeUnitTestKey000111222",
-        approved_models=("gemini-2.5-flash",),
+        approved_models=("gemini-3.5-flash-lite",),
         request_timeout_seconds=12.5,
         temperature=0.2,
         max_output_tokens=512,
@@ -393,7 +393,7 @@ def test_gemini_provider_with_mocked_google_genai_sdk() -> None:
 
     assert captured["api_key"] == "AIzaSyFakeUnitTestKey000111222"
     assert captured["timeout_ms"] == 7500
-    assert captured["model"] == "gemini-2.5-flash"
+    assert captured["model"] == "gemini-3.5-flash-lite"
     assert captured["config"].response_mime_type == "application/json"
     schema_arg = captured["config"].response_schema
     assert isinstance(schema_arg, dict)
@@ -463,7 +463,7 @@ def test_gemini_provider_error_mapping_and_secret_redaction(
     with pytest.raises(expected_gateway_exc) as exc_info:
         provider.generate_structured(
             _make_request(),
-            model_name="gemini-2.5-flash",
+            model_name="gemini-3.5-flash-lite",
             temperature=0.1,
             max_output_tokens=512,
             timeout_seconds=5.0,
@@ -560,7 +560,7 @@ def test_audit_bridge_persists_ai_system_events_and_respects_allowlists(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "approved_audit_model_names", ["gemini-2.5-flash"])
+    monkeypatch.setattr(settings, "approved_audit_model_names", ["gemini-3.5-flash-lite"])
     assert AI_GATEWAY_EXECUTED_ACTION in AUDIT_EXTENSION_SCHEMAS
 
     db_path = tmp_path / "ai_audit.db"
@@ -590,8 +590,8 @@ def test_audit_bridge_persists_ai_system_events_and_respects_allowlists(
     )
     cfg = AIConfig(
         provider=AIProviderName.MOCK,
-        default_model="gemini-2.5-flash",
-        approved_models=("gemini-2.5-flash",),
+        default_model="gemini-3.5-flash-lite",
+        approved_models=("gemini-3.5-flash-lite",),
         max_retries=0,
     )
     gateway = LLMGateway(config=cfg, provider=provider)
@@ -624,7 +624,7 @@ def test_audit_bridge_persists_ai_system_events_and_respects_allowlists(
             assert audit_entry.actor_type == AuditActorType.AI_SYSTEM.value
             assert audit_entry.actor_user_id is None
             assert audit_entry.agent_name == AuditAgentName.INTAKE_AGENT.value
-            assert audit_entry.model_name == "gemini-2.5-flash"
+            assert audit_entry.model_name == "gemini-3.5-flash-lite"
             assert audit_entry.outcome == AuditOutcome.SUCCESS.value
             assert audit_entry.retention_class == AuditRetentionClass.PROTECTED.value
             assert audit_entry.correlation_id == correlation_id
@@ -639,7 +639,7 @@ def test_audit_bridge_persists_ai_system_events_and_respects_allowlists(
             record_gateway_failure_audit(
                 db,
                 execution=execution,
-                model_name="gemini-2.5-flash",
+                model_name="gemini-3.5-flash-lite",
                 provider=AIProviderName.MOCK,
                 error=exc_info.value,
                 latency_ms=12,
@@ -705,7 +705,7 @@ def test_audit_bridge_persists_ai_system_events_and_respects_allowlists(
                     record_gateway_failure_audit(
                         db,
                         execution=execution,
-                        model_name="gemini-2.5-flash",
+                        model_name="gemini-3.5-flash-lite",
                         provider=AIProviderName.MOCK,
                         error=failing_error,
                         latency_ms=5,
