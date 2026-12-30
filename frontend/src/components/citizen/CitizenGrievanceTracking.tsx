@@ -12,6 +12,7 @@ import type { CitizenDictionary } from '../../i18n/citizenStrings.ts'
 import { resolveExt1String, type Ext1PolicyKey } from '../../i18n/ext1PolicyStrings.ts'
 import type { CitizenGrievanceDetail, CitizenHistoryEntry } from '../../types/intake.ts'
 import type { CitizenCommunicationPublic, CitizenGrievanceSummary } from '../../types/operations.ts'
+import { CitizenTaskProgress } from './CitizenTaskProgress.tsx'
 import './tracking.css'
 
 /* [English, Hindi, Marathi] */
@@ -465,6 +466,8 @@ export function CitizenGrievanceTracking({ token, userName, initialGrievanceId, 
                 )}
               </div>
             </header>
+
+            <CitizenTaskProgress token={token} grievanceId={openId} lang={lang} />
 
             {d.policy_state && d.policy_state.missing_required_fields.length > 0 && (
               <div className="trk-card trk-hide-print" role="region" aria-label={ext1('followUpFormAriaLabel')}>

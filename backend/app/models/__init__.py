@@ -18,6 +18,9 @@ from app.models.autonomous_routing import (
     ExceptionStatus,
     OfficerRoutingProfile,
     SystemNotification,
+    TaskDependency,
+    TaskTransfer,
+    TaskTransferOutcome,
 )
 from app.models.automation import (
     ActionProposalStatus,
@@ -96,6 +99,12 @@ from app.models.policy_version import (
     PolicyVersionStatus,
     validate_policy_lifecycle_transition,
 )
+from app.models.silent_followup import (
+    CitizenFollowupEvent,
+    CitizenFollowupState,
+    FollowupKind,
+    FollowupStatus,
+)
 from app.models.resolution_recommendation import (
     RecommendationStatus,
     ResolutionRecommendation,
@@ -140,6 +149,8 @@ __all__ = [
     "CommunicationLanguage",
     "CommunicationStatus",
     "CommunicationType",
+    "CitizenFollowupEvent",
+    "CitizenFollowupState",
     "DepartmentDirectory",
     "DuplicateGroup",
     "DuplicateGroupMember",
@@ -159,6 +170,8 @@ __all__ = [
     "GrievanceStatusHistory",
     "GrievanceTriageRecommendation",
     "HistoryActorType",
+    "FollowupKind",
+    "FollowupStatus",
     "KnowledgeAccessScope",
     "KnowledgeChunk",
     "KnowledgeDocument",
@@ -190,6 +203,9 @@ __all__ = [
     "SlaEscalation",
     "SlaEscalationActionType",
     "SlaEscalationStatus",
+    "TaskDependency",
+    "TaskTransfer",
+    "TaskTransferOutcome",
     "User",
     "UserRole",
     "WorkflowApprovalGate",

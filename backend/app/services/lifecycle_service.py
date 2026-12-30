@@ -50,6 +50,7 @@ from app.services.evidence_policy_validator import (
     enforce_resolution_evidence_policy,
 )
 from app.services.grievance_service import normalize_grievance_id
+from app.services.task_dependency_service import open_required_task_count
 
 _ASSIGNABLE_STATUSES = {
     GrievanceStatus.SUBMITTED.value,
@@ -1201,6 +1202,32 @@ def officer_transition_grievance(
                         status_code=status.HTTP_409_CONFLICT,
                         detail=f"Cannot transition grievance from '{previous_status}' to RESOLVED.",
                     )
+                open_required_tasks = open_required_task_count(db, grievance.grievance_id)
+                if open_required_tasks:
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_STATUS_TRANSITIONED,
+                        "actor_type": AuditActorType.OFFICER,
+                        "actor_user_id": live_officer.user_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "assignment_id": active_assignment.assignment_id,
+                            "from_status": previous_status,
+                            "outcome_reason": "invalid_status_transition",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "Cannot resolve grievance: "
+                            f"{open_required_tasks} required department task(s) are still open."
+                        ),
+                    )
                 assert payload.resolution_summary is not None
                 try:
                     enforce_resolution_evidence_policy(
@@ -1787,6 +1814,32 @@ def admin_adjudicate_grievance(
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail=f"Cannot close grievance from status '{previous_status}'.",
+                    )
+                open_required_tasks = open_required_task_count(db, grievance.grievance_id)
+                if open_required_tasks:
+                    failure_audit = {
+                        "action": AuditAction.GRIEVANCE_ADJUDICATED,
+                        "actor_type": AuditActorType.ADMIN,
+                        "actor_user_id": acting_admin_id,
+                        "resource_type": AuditResourceType.GRIEVANCE,
+                        "resource_id": grievance.grievance_id,
+                        "outcome": AuditOutcome.FAILURE,
+                        "policy_sensitive": grievance.policy_sensitive,
+                        "policy_identity_hiding": grievance.policy_identity_hiding,
+                        "has_grievance": True,
+                        "metadata": {
+                            "action": payload.action.value,
+                            "from_status": previous_status,
+                            "outcome_reason": "invalid_status_transition",
+                        },
+                    }
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "Cannot close grievance: "
+                            f"{open_required_tasks} required department task(s) are still open."
+                        ),
                     )
                 # Preserve original resolution_summary, resolution_actor, and resolved_at
                 # (including resolved_at=None when upholding an originally REJECTED grievance).

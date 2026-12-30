@@ -28,6 +28,14 @@ class UserRole(str, Enum):
     ADMIN = "ADMIN"
 
 
+class OfficerLevel(str, Enum):
+    """Seniority of an officer inside the escalation chain (duty -> supervisor -> senior)."""
+
+    DUTY = "duty"
+    SUPERVISOR = "supervisor"
+    SENIOR = "senior"
+
+
 class User(Base):
     """Authenticated user account with role, clearance, and token invalidation version."""
 
@@ -44,6 +52,14 @@ class User(Base):
         CheckConstraint(
             "(role = 'OFFICER') OR (can_handle_sensitive IS FALSE)",
             name="sensitive_officer_only",
+        ),
+        CheckConstraint(
+            "officer_level IS NULL OR officer_level IN ('duty', 'supervisor', 'senior')",
+            name="valid_officer_level",
+        ),
+        CheckConstraint(
+            "(role = 'OFFICER') OR (officer_level IS NULL)",
+            name="officer_level_officer_only",
         ),
     )
 
@@ -66,6 +82,7 @@ class User(Base):
         nullable=True,
         index=True,
     )
+    officer_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
     can_handle_sensitive: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

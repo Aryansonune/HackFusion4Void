@@ -30,6 +30,7 @@ import {
   type CaseContextSummary,
 } from '../ResolutionRecommendationPanel.tsx'
 import { WorkflowOrchestrationPanel } from '../WorkflowOrchestrationPanel.tsx'
+import { TaskDependencyPanel } from '../routing/TaskDependencyPanel.tsx'
 import {
   Button,
   CollapsibleSection,
@@ -63,6 +64,7 @@ type InvestigationWorkspaceTab =
   | 'workflow'
   | 'communication'
   | 'automation'
+  | 'tasks'
 
 export function OfficerGrievanceDetailPanel({
   token,
@@ -338,7 +340,27 @@ export function OfficerGrievanceDetailPanel({
             >
               {t('ai:tabAutomation')}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeWorkspace === 'tasks'}
+              className={`ops-workspace-tab ${activeWorkspace === 'tasks' ? 'active' : ''}`}
+              onClick={() => setActiveWorkspace('tasks')}
+            >
+              Department tasks
+            </button>
           </div>
+
+          {activeWorkspace === 'tasks' && (
+            <div aria-label="Department Tasks Workspace">
+              <TaskDependencyPanel
+                key={`inline-tasks-${detail.grievance_id}`}
+                token={token}
+                grievanceId={detail.grievance_id}
+                role={role === 'ADMIN' ? 'ADMIN' : 'OFFICER'}
+              />
+            </div>
+          )}
 
           {activeWorkspace === 'ai' && caseSummary && (
             <div aria-label="AI Investigation Workspace">

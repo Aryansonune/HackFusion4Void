@@ -229,14 +229,27 @@ export function GrievanceRoutingInspector({
                 <strong>{st.primary_department_id} → {st.secondary_department_id}</strong> · Status: {st.status}
               </div>
               <div style={{ color: '#525252', margin: '0.2rem 0' }}>{st.issue_summary}</div>
+              {st.readiness === 'BLOCKED' && (
+                <div style={{ fontWeight: 600 }}>
+                  Waiting for an earlier department step to finish.
+                </div>
+              )}
               {st.status !== 'RESOLVED' && (
                 <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.25rem' }}>
                   {st.status === 'OPEN' && (
-                    <button type="button" disabled={busy} onClick={() => void handleSubtaskStatus(st.subtask_id, 'ACKNOWLEDGED')}>
+                    <button
+                      type="button"
+                      disabled={busy || st.readiness === 'BLOCKED'}
+                      onClick={() => void handleSubtaskStatus(st.subtask_id, 'ACKNOWLEDGED')}
+                    >
                       Acknowledge
                     </button>
                   )}
-                  <button type="button" disabled={busy} onClick={() => void handleSubtaskStatus(st.subtask_id, 'RESOLVED')}>
+                  <button
+                    type="button"
+                    disabled={busy || st.readiness === 'BLOCKED'}
+                    onClick={() => void handleSubtaskStatus(st.subtask_id, 'RESOLVED')}
+                  >
                     Mark Resolved
                   </button>
                 </div>

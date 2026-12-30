@@ -23,6 +23,11 @@ from app.services.autonomous_routing_service import (
     get_ward_hotspot_and_bottleneck_radar,
     run_autonomous_routing_for_grievance,
 )
+from app.services.task_dependency_service import (
+    TaskGraphError,
+    serialize_tasks,
+    update_task_status,
+)
 
 router = APIRouter(prefix="/api/v1/routing", tags=["autonomous-routing"])
 
@@ -66,22 +71,6 @@ def _serialize_decision(d: AssignmentDecision) -> dict[str, Any]:
         "failure_reason": d.failure_reason,
         "pipeline_trace": d.pipeline_trace_json,
         "created_at": d.created_at.isoformat(),
-    }
-
-
-def _serialize_subtask(t: CrossDepartmentTask) -> dict[str, Any]:
-    return {
-        "subtask_id": t.subtask_id,
-        "grievance_id": t.grievance_id,
-        "primary_department_id": t.primary_department_id,
-        "secondary_department_id": t.secondary_department_id,
-        "secondary_category_id": t.secondary_category_id,
-        "issue_summary": t.issue_summary,
-        "status": t.status,
-        "assigned_officer_user_id": t.assigned_officer_user_id,
-        "created_by_actor": t.created_by_actor,
-        "created_at": t.created_at.isoformat(),
-        "updated_at": t.updated_at.isoformat(),
     }
 
 
@@ -135,7 +124,7 @@ def get_grievance_decision_endpoint(
     )
     return {
         "decision": _serialize_decision(decision) if decision else None,
-        "cross_department_tasks": [_serialize_subtask(t) for t in subtasks],
+        "cross_department_tasks": serialize_tasks(db, subtasks),
     }
 
 
@@ -267,7 +256,7 @@ def list_cross_department_tasks_endpoint(
             )
         )
     rows = list(db.scalars(stmt.order_by(CrossDepartmentTask.created_at.desc())).all())
-    return {"items": [_serialize_subtask(t) for t in rows], "total": len(rows)}
+    return {"items": serialize_tasks(db, rows), "total": len(rows)}
 
 
 @router.patch("/cross-department-tasks/{subtask_id}")
@@ -280,15 +269,14 @@ def update_cross_department_task_endpoint(
     task = db.get(CrossDepartmentTask, subtask_id.strip())
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cross-department task not found.")
-    if current_user.role == UserRole.OFFICER.value and current_user.department_id not in (
-        task.secondary_department_id,
-        task.primary_department_id,
-    ):
+    owner_department = task.current_department_id or task.secondary_department_id
+    if current_user.role == UserRole.OFFICER.value and current_user.department_id != owner_department:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Department access denied.")
-    task.status = payload.status
-    task.updated_at = utc_now()
-    db.commit()
-    return _serialize_subtask(task)
+    try:
+        update_task_status(db, task=task, new_status=payload.status, actor=current_user)
+    except TaskGraphError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return serialize_tasks(db, [task])[0]
 
 
 @router.get("/notifications")

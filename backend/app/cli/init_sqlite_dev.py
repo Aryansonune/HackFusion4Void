@@ -29,6 +29,8 @@ REQUIRED_TABLES = (
     "assignment_exceptions",
     "system_notifications",
     "cross_department_tasks",
+    "task_dependencies",
+    "task_transfers",
     "autonomous_routing_config",
 )
 
@@ -43,9 +45,12 @@ def _ensure_user(
     department_id: str | None = None,
     can_handle_sensitive: bool = False,
     is_designated_duty_officer: bool = False,
+    officer_level: str | None = None,
 ) -> User:
     existing = db.scalar(select(User).where(User.email == email))
     if existing is not None:
+        if role == UserRole.OFFICER and officer_level and existing.officer_level is None:
+            existing.officer_level = officer_level
         return existing
     user = User(
         user_id=str(uuid.uuid4()),
@@ -55,6 +60,7 @@ def _ensure_user(
         role=role.value,
         department_id=department_id,
         can_handle_sensitive=can_handle_sensitive,
+        officer_level=officer_level if role == UserRole.OFFICER else None,
         is_active=True,
         token_version=1,
     )
@@ -129,6 +135,17 @@ def main() -> int:
                 role=UserRole.OFFICER,
                 department_id="D002",
                 is_designated_duty_officer=True,
+                officer_level="duty",
+            )
+            _ensure_user(
+                db,
+                email="senior.d002@local.test",
+                full_name="Senior Water Officer",
+                password="LocalOfficerPass!123",
+                role=UserRole.OFFICER,
+                department_id="D002",
+                can_handle_sensitive=True,
+                officer_level="senior",
             )
             _ensure_user(
                 db,

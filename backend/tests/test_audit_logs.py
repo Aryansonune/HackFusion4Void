@@ -375,7 +375,9 @@ def test_migration_0005_constraints_triggers_and_postgresql_ddl(tmp_path: Path) 
     assert "0005_phase3_audit_logs" in revisions
     assert "0016_phase413_automation" in revisions
     assert "0019_phase418_refresh_tokens" in revisions
-    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0021_ext1_policy_immutability"
+    assert "0020_ext3_task_dependencies" in revisions
+    assert "0023_phase2_smart_site_location" in revisions
+    assert ScriptDirectory.from_config(pg_cfg).get_current_head() == "0024_merge_ext1_ext3_heads"
 
     # Downgrade cleanly back to 0004
     command.downgrade(cfg, "0004_phase3_lifecycle")

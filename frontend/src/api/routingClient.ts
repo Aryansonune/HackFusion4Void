@@ -72,6 +72,12 @@ export interface CrossDepartmentTaskItem {
   created_by_actor: string
   created_at: string
   updated_at: string
+  // Extension 3 fields (present on current backends)
+  title?: string | null
+  readiness?: 'READY' | 'BLOCKED' | 'IN_PROGRESS' | 'COMPLETED'
+  waiting_on_task_ids?: string[]
+  due_at?: string | null
+  is_overdue?: boolean
 }
 
 export interface AssignmentExceptionItem {
@@ -152,9 +158,21 @@ async function req<T>(path: string, token: string, init?: RequestInit): Promise<
     token,
   )
   const text = await res.text()
-  const data = text ? (JSON.parse(text) as T & { detail?: string }) : ({} as T)
+  const data = text ? (JSON.parse(text) as T & { detail?: unknown }) : ({} as T)
   if (!res.ok) {
-    throw new Error((data as { detail?: string })?.detail || `Request failed (${res.status})`)
+    const detail = (data as { detail?: unknown })?.detail
+    // Blocked hand-offs return {message, outcome, ...}; other errors return a plain string.
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : detail && typeof detail === 'object' && typeof (detail as { message?: unknown }).message === 'string'
+          ? (detail as { message: string }).message
+          : ''
+    throw Object.assign(new Error(message || `Request failed (${res.status})`), {
+      status: res.status,
+      outcome:
+        detail && typeof detail === 'object' ? (detail as { outcome?: string }).outcome : undefined,
+    })
   }
   return data
 }
@@ -246,4 +264,210 @@ export async function markRoutingNotificationRead(
   return req(`/api/v1/routing/notifications/${encodeURIComponent(notificationId)}/read`, token, {
     method: 'POST',
   })
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Extension 3: linked department tasks, dependencies, hand-offs
+ * ---------------------------------------------------------------------------------------- */
+
+export type TaskReadiness = 'READY' | 'BLOCKED' | 'IN_PROGRESS' | 'COMPLETED'
+export type TaskStatus = 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED'
+
+export interface DepartmentTask {
+  task_id: string
+  grievance_id: string
+  title: string | null
+  issue_summary: string
+  current_department_id: string
+  status: TaskStatus
+  readiness: TaskReadiness
+  can_update?: boolean
+  can_start: boolean
+  waiting_on_task_ids: string[]
+  depends_on_task_ids: string[]
+  is_required: boolean
+  assigned_officer_user_id: string | null
+  due_at: string | null
+  is_overdue: boolean
+  resolved_at: string | null
+  transfer_count: number
+}
+
+export interface TaskGraph {
+  grievance_id: string
+  tasks: DepartmentTask[]
+  can_start_task_ids: string[]
+  blocked_task_ids: string[]
+  in_progress_task_ids: string[]
+  completed_task_ids: string[]
+  open_required_task_count: number
+  all_required_tasks_complete: boolean
+}
+
+export type TransferOutcome = 'APPLIED' | 'BLOCKED_LOOP' | 'BLOCKED_LIMIT'
+
+export interface TaskTransferItem {
+  transfer_id: string
+  task_id: string
+  grievance_id: string
+  from_department_id: string
+  to_department_id: string
+  reason: string
+  outcome: TransferOutcome
+  outcome_detail: string | null
+  created_at: string
+}
+
+export interface SuggestedPlanItem {
+  key: string
+  department_id: string
+  department_name: string | null
+  title: string
+  issue_summary: string
+  depends_on_keys: string[]
+  depends_on_task_ids: string[]
+  holds_existing_tasks?: { task_id: string; title: string | null }[]
+  matched_terms: string[]
+  rationale: string
+}
+
+export interface SuggestedPlan {
+  grievance_id: string
+  engine: string
+  requires_human_confirmation: boolean
+  notice: string
+  items: SuggestedPlanItem[]
+}
+
+export interface CitizenProgressStep {
+  step: number
+  title: string | null
+  department: string | null
+  status: TaskReadiness
+  status_text: string
+  waiting_on_steps: number[]
+  expected_by: string | null
+  is_overdue: boolean
+}
+
+export interface CitizenProgress {
+  grievance_id: string
+  total_steps: number
+  completed_steps: number
+  can_start_now: number
+  summary: string
+  steps: CitizenProgressStep[]
+}
+
+const R = '/api/v1/routing'
+
+export async function fetchTaskGraph(token: string, grievanceId: string): Promise<TaskGraph> {
+  const raw = await req<Partial<TaskGraph> | null>(
+    `${R}/grievances/${encodeURIComponent(grievanceId)}/tasks`,
+    token,
+  )
+  return {
+    grievance_id: raw?.grievance_id ?? grievanceId,
+    tasks: Array.isArray(raw?.tasks) ? raw.tasks : [],
+    can_start_task_ids: raw?.can_start_task_ids ?? [],
+    blocked_task_ids: raw?.blocked_task_ids ?? [],
+    in_progress_task_ids: raw?.in_progress_task_ids ?? [],
+    completed_task_ids: raw?.completed_task_ids ?? [],
+    open_required_task_count: raw?.open_required_task_count ?? 0,
+    all_required_tasks_complete: raw?.all_required_tasks_complete ?? true,
+  }
+}
+
+export async function fetchGrievanceTransfers(
+  token: string,
+  grievanceId: string,
+): Promise<TaskTransferItem[]> {
+  const raw = await req<{ items?: TaskTransferItem[] | null } | null>(
+    `${R}/grievances/${encodeURIComponent(grievanceId)}/transfers`,
+    token,
+  )
+  return Array.isArray(raw?.items) ? raw.items : []
+}
+
+export async function setDepartmentTaskStatus(
+  token: string,
+  taskId: string,
+  status: TaskStatus,
+): Promise<DepartmentTask> {
+  return req(`${R}/tasks/${encodeURIComponent(taskId)}/status`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  })
+}
+
+export async function transferDepartmentTask(
+  token: string,
+  taskId: string,
+  toDepartmentId: string,
+  reason: string,
+): Promise<{ task: DepartmentTask; transfer: TaskTransferItem }> {
+  return req(`${R}/cross-department-tasks/${encodeURIComponent(taskId)}/transfer`, token, {
+    method: 'POST',
+    body: JSON.stringify({ to_department_id: toDepartmentId, reason }),
+  })
+}
+
+export async function suggestTaskPlan(token: string, grievanceId: string): Promise<SuggestedPlan> {
+  const raw = await req<Partial<SuggestedPlan> | null>(
+    `${R}/grievances/${encodeURIComponent(grievanceId)}/tasks/suggest`,
+    token,
+    { method: 'POST' },
+  )
+  return {
+    grievance_id: raw?.grievance_id ?? grievanceId,
+    engine: raw?.engine ?? '',
+    requires_human_confirmation: true,
+    notice: raw?.notice ?? '',
+    items: Array.isArray(raw?.items) ? raw.items : [],
+  }
+}
+
+export async function confirmTaskPlan(
+  token: string,
+  grievanceId: string,
+  items: Array<{
+    key: string
+    department_id: string
+    title: string
+    issue_summary: string
+    depends_on_keys: string[]
+    depends_on_task_ids: string[]
+  }>,
+): Promise<{ created: DepartmentTask[]; graph: TaskGraph }> {
+  return req(`${R}/grievances/${encodeURIComponent(grievanceId)}/tasks/confirm-plan`, token, {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  })
+}
+
+export async function escalateOverdueTasks(
+  token: string,
+): Promise<{ escalated_count: number }> {
+  return req(`${R}/tasks/escalate-overdue`, token, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export async function fetchCitizenProgress(
+  token: string,
+  grievanceId: string,
+): Promise<CitizenProgress> {
+  const raw = await req<Partial<CitizenProgress> | null>(
+    `${R}/citizen/grievances/${encodeURIComponent(grievanceId)}/progress`,
+    token,
+  )
+  const steps = Array.isArray(raw?.steps)
+    ? raw.steps.map((s) => ({ ...s, waiting_on_steps: Array.isArray(s.waiting_on_steps) ? s.waiting_on_steps : [] }))
+    : []
+  return {
+    grievance_id: raw?.grievance_id ?? grievanceId,
+    total_steps: steps.length,
+    completed_steps: steps.filter((s) => s.status === 'COMPLETED').length,
+    can_start_now: steps.filter((s) => s.status === 'READY').length,
+    summary: typeof raw?.summary === 'string' ? raw.summary : '',
+    steps,
+  }
 }

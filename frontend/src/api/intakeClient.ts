@@ -148,6 +148,13 @@ export async function fetchSupportedLanguages(token: string): Promise<SupportedL
   return jsonRequest<SupportedLanguagesResponse>('/api/v1/intake/languages', { token })
 }
 
+export async function fetchIntakeDraft(token: string, draftId: string): Promise<IntakeDraft> {
+  return jsonRequest<IntakeDraft>(`/api/v1/intake/drafts/${encodeURIComponent(draftId)}`, {
+    method: 'GET',
+    token,
+  })
+}
+
 export async function createTextIntakeDraft(
   token: string,
   messageText: string,

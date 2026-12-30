@@ -238,6 +238,25 @@ class CrossDepartmentTask(Base):
         ForeignKey("users.user_id", ondelete="RESTRICT"),
         nullable=True,
     )
+    # Extension 3: owner department, deadline, required flag and completion time.
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    current_department_id: Mapped[str | None] = mapped_column(
+        String(32),
+        ForeignKey("department_directory.department_id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    due_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    is_required: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=sa.true(),
+        default=True,
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    overdue_escalated_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime(), nullable=True
+    )
     created_by_actor: Mapped[str] = mapped_column(String(32), nullable=False, default="AI_SYSTEM")
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
@@ -296,4 +315,94 @@ class OfficerRoutingProfile(Base):
         server_default=func.now(),
         default=utc_now,
         onupdate=utc_now,
+    )
+
+
+class TaskDependency(Base):
+    """Prerequisite link: ``task_id`` cannot start until ``depends_on_task_id`` is RESOLVED."""
+
+    __tablename__ = "task_dependencies"
+    __table_args__ = (
+        CheckConstraint("task_id <> depends_on_task_id", name="task_dependency_not_self"),
+    )
+
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("cross_department_tasks.subtask_id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    depends_on_task_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("cross_department_tasks.subtask_id", ondelete="RESTRICT"),
+        primary_key=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(),
+        nullable=False,
+        server_default=func.now(),
+        default=utc_now,
+    )
+
+
+class TaskTransferOutcome(str, Enum):
+    """Result of a department hand-off attempt."""
+
+    APPLIED = "APPLIED"
+    BLOCKED_LOOP = "BLOCKED_LOOP"
+    BLOCKED_LIMIT = "BLOCKED_LIMIT"
+
+
+class TaskTransfer(Base):
+    """Append-only history of every hand-off attempt, including blocked ones."""
+
+    __tablename__ = "task_transfers"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('APPLIED', 'BLOCKED_LOOP', 'BLOCKED_LIMIT')",
+            name="valid_task_transfer_outcome",
+        ),
+    )
+
+    transfer_id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+    )
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("cross_department_tasks.subtask_id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    grievance_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("grievances.grievance_id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    from_department_id: Mapped[str] = mapped_column(
+        String(32),
+        ForeignKey("department_directory.department_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    to_department_id: Mapped[str] = mapped_column(
+        String(32),
+        ForeignKey("department_directory.department_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    transferred_by_user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.user_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    outcome_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(),
+        nullable=False,
+        server_default=func.now(),
+        default=utc_now,
+        index=True,
     )

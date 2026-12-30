@@ -3,6 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as intakeClient from '../../api/intakeClient.ts'
 import { CitizenAssistant } from './CitizenAssistant.tsx'
 
+vi.mock('../../api/intakeClient.ts', () => ({
+  autoTriageComplaint: vi.fn(),
+  fetchCategories: vi.fn(() => Promise.resolve([])),
+  fetchIntakeDraft: vi.fn(() => Promise.reject(new Error('not found'))),
+  createTextIntakeDraft: vi.fn(() => new Promise(() => {})),
+  patchIntakeDraft: vi.fn(),
+  confirmIntakeDraft: vi.fn(),
+  uploadVoiceIntake: vi.fn(),
+  analyzeIntakeImages: vi.fn(),
+  uploadCitizenEvidence: vi.fn(() => Promise.resolve({ grievance_id: 'g1', uploaded_count: 1, items: [] })),
+  reverseGeocodeCoordinates: vi.fn(),
+}))
+
 vi.mock('leaflet', () => {
   const mapInstance = {
     setView: () => mapInstance,
