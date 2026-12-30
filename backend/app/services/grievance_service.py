@@ -110,6 +110,18 @@ def compute_grievance_request_hash(payload: GrievanceCreateRequest) -> str:
     }
     if payload.answers_json:
         canonical["answers_json"] = payload.answers_json
+    if payload.location_source is not None:
+        canonical["location_source"] = payload.location_source.value
+    if payload.latitude is not None:
+        canonical["latitude"] = payload.latitude
+    if payload.longitude is not None:
+        canonical["longitude"] = payload.longitude
+    if payload.location_accuracy_m is not None:
+        canonical["location_accuracy_m"] = payload.location_accuracy_m
+    if payload.location_address is not None:
+        canonical["location_address"] = payload.location_address
+    if payload.reverse_geocoded_address is not None:
+        canonical["reverse_geocoded_address"] = payload.reverse_geocoded_address
     encoded = json.dumps(
         canonical,
         sort_keys=True,
@@ -432,6 +444,12 @@ def stage_grievance_submission_in_tx(
         input_language=payload.input_language.value,
         broad_location_taluka=payload.broad_location_taluka,
         broad_location_locality=payload.broad_location_locality,
+        location_source=payload.location_source.value if payload.location_source else None,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        location_accuracy_m=payload.location_accuracy_m,
+        location_address=payload.location_address,
+        reverse_geocoded_address=payload.reverse_geocoded_address,
         citizen_confirmed=payload.confirm_submission,
         category_id=policy.category_id,
         department_id=policy.responsible_department_id,

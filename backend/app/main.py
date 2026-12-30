@@ -25,6 +25,7 @@ from app.api.v1.evaluations import router as evaluations_router
 from app.api.v1.grievances import router as grievances_router
 from app.api.v1.intake import router as intake_router
 from app.api.v1.knowledge import router as knowledge_router
+from app.api.v1.location import router as location_router
 from app.api.v1.officer_grievances import router as officer_grievances_router
 from app.api.v1.recommendations import router as recommendations_router
 from app.api.v1.sla_actions import router as sla_actions_router
@@ -89,6 +90,7 @@ app.include_router(categories_router)
 app.include_router(departments_router)
 app.include_router(grievances_router)
 app.include_router(intake_router)
+app.include_router(location_router)
 app.include_router(knowledge_router)
 app.include_router(duplicates_router)
 app.include_router(sla_actions_router)
