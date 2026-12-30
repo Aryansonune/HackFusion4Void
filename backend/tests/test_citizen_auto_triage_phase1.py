@@ -2,14 +2,25 @@
 
 from collections.abc import Generator
 from pathlib import Path
-from types import SimpleNamespace
 
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 import pytest
 
-from app.ai import AIInvalidStructuredOutputError, AITimeoutError
+from app.ai import (
+    AIConfig,
+    AIExecutionOutcome,
+    AIInvalidStructuredOutputError,
+    AIProviderName,
+    AIResponse,
+    AITimeoutError,
+    LLMGateway,
+    MockLLMProvider,
+    MockStep,
+    ModelMetadata,
+    TokenUsage,
+)
 from app.api.deps import get_db
 from app.config import settings
 from app.core.rate_limit import reset_rate_limiters
@@ -37,10 +48,23 @@ class _StubGateway:
         self._error = error
 
     def execute_structured(self, request):
-        del request
         if self._error is not None:
             raise self._error
-        return SimpleNamespace(data=self._output)
+        return AIResponse(
+            outcome=AIExecutionOutcome.SUCCESS,
+            output=self._output,
+            model=ModelMetadata(
+                provider=AIProviderName.MOCK,
+                requested_model="gemini-3.5-flash-lite",
+                resolved_model="gemini-3.5-flash-lite",
+                approved_by_allowlist=True,
+                temperature=0.0,
+                max_output_tokens=256,
+            ),
+            usage=TokenUsage(),
+            execution=request.execution,
+            latency_ms=1,
+        )
 
 
 @pytest.fixture()
@@ -348,3 +372,42 @@ def test_auto_triage_edit_manual_submission_idempotency_and_ext1_validation(auto
     assert r_sub_2.status_code == 200
     assert r_sub_2.headers.get("X-Idempotent-Replay") == "true"
     assert r_sub_2.json()["grievance_id"] == gid
+
+
+def test_auto_triage_uses_real_llm_gateway_ai_response_output_contract(auto_triage_env):
+    client, sf = auto_triage_env
+    hdr = _login_citizen(client, sf, "cit-real-gw@test.local")
+
+    real_gw = LLMGateway(
+        config=AIConfig(
+            provider=AIProviderName.MOCK,
+            default_model="gemini-3.5-flash-lite",
+            approved_models=("gemini-3.5-flash-lite",),
+            max_retries=0,
+        ),
+        provider=MockLLMProvider(
+            scripted_steps=[
+                MockStep(
+                    payload=AutoTriageModelOutput(
+                        category_id="C001",
+                        title="Pothole near main market",
+                        priority="HIGH",
+                        confidence=0.91,
+                    )
+                )
+            ]
+        ),
+    )
+    app.dependency_overrides[get_llm_gateway] = lambda: real_gw
+
+    r = client.post(
+        "/api/v1/intake/auto-triage",
+        headers=hdr,
+        json={"complaint_text": "There is a dangerous pothole near the main market road."},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["auto_filled"] is True
+    assert body["category_id"] == "C001"
+    assert body["title"] == "Pothole near main market"
+    assert body["needs_manual_input"] is False

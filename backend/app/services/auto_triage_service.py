@@ -193,7 +193,7 @@ def run_auto_triage(
     except (AIGatewayError, Exception):
         return _fallback("ai_provider_unavailable")
 
-    parsed = ai_resp.data
+    parsed = ai_resp.output
     if not isinstance(parsed, AutoTriageModelOutput):
         return _fallback("invalid_ai_output")
 
