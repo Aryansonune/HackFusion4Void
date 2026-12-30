@@ -702,6 +702,7 @@ def test_ownership_isolation_prompt_injection_sensitive_policy_and_errors(intake
     failing_gw = LLMGateway(
         config=AIConfig(
             provider=AIProviderName.MOCK,
+            default_model="gemini-2.5-flash",
             approved_models=("gemini-2.5-flash",),
             max_retries=0,
         ),

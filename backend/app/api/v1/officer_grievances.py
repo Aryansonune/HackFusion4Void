@@ -238,6 +238,7 @@ def upload_evidence_endpoint(
     grievance_id: str = Path(..., min_length=1, max_length=64),
     file: UploadFile = File(...),
     description: str | None = Form(default=None),
+    evidence_stage: str | None = Form(default=None),
     current_officer: User = Depends(require_roles(UserRole.OFFICER)),
     db: Session = Depends(get_db),
 ) -> GrievanceEvidenceResponse:
@@ -247,6 +248,7 @@ def upload_evidence_endpoint(
         grievance_id=grievance_id,
         file=file,
         description=description,
+        evidence_stage=evidence_stage,
     )
     return GrievanceEvidenceResponse.model_validate(rec)
 

@@ -50,6 +50,11 @@ APPROVED_AUDIT_ROUTE_NAMES: frozenset[str] = frozenset(
         "create_user_as_admin",
         "list_users_as_admin",
         "update_user_as_admin",
+        "list_policy_versions_endpoint",
+        "import_policy_snapshot_endpoint",
+        "activate_policy_version_endpoint",
+        "get_active_intake_schema_endpoint",
+        "submit_citizen_followup_endpoint",
         "list_categories_endpoint",
         "get_category_endpoint",
         "list_departments_endpoint",
@@ -287,6 +292,8 @@ class GrievanceSubmittedMetadata(AuditMetadataBase):
         "confirmation_required",
         "unknown_category",
         "integrity_error",
+        "policy_field_validation_failed",
+        "missing_active_policy",
     ]
 
 
@@ -353,6 +360,10 @@ class GrievanceStatusTransitionedMetadata(AuditMetadataBase):
         "resolved",
         "grievance_not_assigned_or_ineligible",
         "invalid_status_transition",
+        "evidence_mode_before_after_required",
+        "evidence_mode_before_after_duplicate",
+        "evidence_mode_officer_note_required",
+        "unsupported_evidence_mode",
         "db_error",
     ]
 

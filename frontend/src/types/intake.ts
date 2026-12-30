@@ -172,6 +172,45 @@ export interface CitizenGrievanceDetail {
   reopened_count: number
   resolution_summary: string | null
   resolved_at: string | null
+  policy_state?: CitizenPolicyFollowUpState | null
+  sla?: CitizenSlaSummary | null
+}
+
+export interface CitizenSlaSummary {
+  sla_due_at: string
+  sla_days: number
+  elapsed_hours: number
+  remaining_hours: number
+  utilization_ratio: number
+  risk_level: string
+  is_overdue: boolean
+  based_on_policy_snapshot: boolean
+  policy_version_code: string | null
+}
+
+export interface PolicyFieldPromptItem {
+  field_id: string
+  prompt: string
+  type: string
+  constraint: string
+}
+
+export interface CitizenPolicyFollowUpState {
+  effective_policy_version_code: string
+  effective_department_id: string
+  effective_sla_days: number
+  effective_sla_due_at: string
+  missing_required_fields: PolicyFieldPromptItem[]
+  answers_json: Record<string, unknown>
+}
+
+export interface CitizenFollowUpResponse {
+  grievance_id: string
+  effective_policy_version_code: string
+  missing_required_fields: PolicyFieldPromptItem[]
+  answers_json: Record<string, unknown>
+  completed: boolean
+  idempotent_replay: boolean
 }
 
 export interface CitizenHistoryEntry {
@@ -204,6 +243,10 @@ export interface IntakeImageAnalysisItem {
   confidence: number
   provenance_signals: string[]
   advisory_note: string
+  classification?: 'REAL' | 'UNCERTAIN' | 'LIKELY_AI_GENERATED'
+  ai_confidence?: number
+  human_review_required?: boolean
+  reason_codes?: string[]
 }
 
 export interface IntakeImageAnalysisResponse {
@@ -220,7 +263,23 @@ export interface CitizenEvidenceUploadResponse {
     file_name: string
     content_type: string
     file_size_bytes: number
+    sha256?: string
+    created_at?: string
     authenticity_status: string
     provenance_risk: string
   }[]
+}
+
+export interface AutoTriageResponse {
+  auto_filled: boolean
+  title: string | null
+  category_id: string | null
+  category: string | null
+  subcategory: string | null
+  department_code: string | null
+  department_name: string | null
+  priority: string | null
+  confidence: number
+  needs_manual_input: boolean
+  fallback_reason: string | null
 }

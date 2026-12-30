@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     # Centralized Phase 4 AI Core configuration (provider-independent, fail-closed model allowlist).
     ai_provider: str = Field(default="gemini")
     gemini_api_key: str | None = Field(default=None, repr=False)
-    ai_default_model: str = Field(default="gemini-2.5-flash")
+    ai_default_model: str = Field(default="gemini-3.5-flash-lite")
     ai_approved_models: list[str] = Field(default_factory=list)
     ai_request_timeout_seconds: float = Field(default=15.0, ge=1.0, le=120.0)
     ai_max_retries: int = Field(default=2, ge=0, le=5)
@@ -75,7 +75,7 @@ class Settings(BaseSettings):
 
     # Phase 4.2 Multilingual & Voice Intake settings
     speech_provider: str = Field(default="gemini")
-    speech_model_name: str = Field(default="gemini-2.5-flash")
+    speech_model_name: str = Field(default="gemini-3.5-flash-lite")
     speech_max_audio_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024)
     speech_max_duration_seconds: float = Field(default=120.0, ge=5.0, le=300.0)
     speech_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
@@ -104,6 +104,19 @@ class Settings(BaseSettings):
 
     # Phase 4.17 Autonomous Officer Assignment on Submission
     auto_assignment_on_submit: bool = Field(default=True)
+
+    # Phase 2 Smart Site Location reverse-geocoding proxy (Nominatim policy compliance)
+    reverse_geocode_provider_url: str = Field(
+        default="https://nominatim.openstreetmap.org/reverse"
+    )
+    reverse_geocode_user_agent: str = Field(
+        default="HackFusion4-GrievancePortal/1.0 (contact: support@hackfusion-civic.local)"
+    )
+    reverse_geocode_timeout_seconds: float = Field(default=6.0, ge=1.0, le=30.0)
+    reverse_geocode_cache_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    reverse_geocode_cache_max_entries: int = Field(default=2000, ge=10, le=50000)
+    reverse_geocode_rate_limit_max_requests: int = Field(default=1, ge=1, le=10)
+    reverse_geocode_rate_limit_window_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
 
     # Phase 4.6 Optional Langfuse Observability (disabled by default; SDK optional)
     langfuse_enabled: bool = Field(default=False)

@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -66,6 +67,13 @@ class ResolutionActor(str, Enum):
     HUMAN_OFFICER = "HUMAN_OFFICER"
     ADMIN_SUPERVISOR = "ADMIN_SUPERVISOR"
     AI_SYSTEM = "AI_SYSTEM"
+
+
+class LocationSource(str, Enum):
+    """Explicit provenance of incident location coordinates/address."""
+
+    GPS_AUTO = "GPS_AUTO"
+    MANUAL = "MANUAL"
 
 
 class Grievance(Base):
@@ -181,6 +189,12 @@ class Grievance(Base):
         index=True,
     )
     broad_location_locality: Mapped[str] = mapped_column(String(128), nullable=False)
+    location_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reverse_geocoded_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     citizen_confirmed: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

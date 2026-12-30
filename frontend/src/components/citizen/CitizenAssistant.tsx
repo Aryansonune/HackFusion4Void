@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
   analyzeIntakeImages,
+  autoTriageComplaint,
   confirmIntakeDraft,
   createTextIntakeDraft,
   fetchCategories,
   fetchIntakeDraft,
   patchIntakeDraft,
+  reverseGeocodeCoordinates,
   uploadCitizenEvidence,
   uploadVoiceIntake,
 } from '../../api/intakeClient.ts'
@@ -24,12 +26,17 @@ import {
 } from '../../lib/offlineOutbox.ts'
 import type { CitizenUiLang } from '../../i18n/citizenStrings.ts'
 import type {
+  AutoTriageResponse,
   CategoryOption,
   IntakeDraft,
   IntakeImageAnalysisResponse,
   SubmittedGrievanceReceipt,
 } from '../../types/intake.ts'
 import type { CitizenGrievanceSummary } from '../../types/operations.ts'
+
+const ALLOWED_EVIDENCE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
+const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024
+const MAX_EVIDENCE_FILES = 5
 
 const TEXT = {
   en: {
@@ -275,6 +282,11 @@ export function CitizenAssistant({
   const [draft, setDraft] = useState<IntakeDraft | null>(null)
   const [cats, setCats] = useState<CategoryOption[]>([])
   const [suggested, setSuggested] = useState('')
+  const [triageBusy, setTriageBusy] = useState(false)
+  const [autoTriage, setAutoTriage] = useState<AutoTriageResponse | null>(null)
+  const [manualOverride, setManualOverride] = useState(false)
+  const triageRunRef = useRef(0)
+  const lastTriagedTextRef = useRef('')
   const [busy, setBusy] = useState(false)
   const [recording, setRecording] = useState(false)
   const [agreed, setAgreed] = useState(false)
@@ -282,11 +294,22 @@ export function CitizenAssistant({
   const [paused, setPaused] = useState(false)
   const [seconds, setSeconds] = useState(0)
   const [locating, setLocating] = useState(false)
+  const [sitePresence, setSitePresence] = useState<'unknown' | 'at_site' | 'manual'>('unknown')
+  const [locationSource, setLocationSource] = useState<'GPS_AUTO' | 'MANUAL' | null>(null)
+  const [gpsLat, setGpsLat] = useState<number | null>(null)
+  const [gpsLon, setGpsLon] = useState<number | null>(null)
+  const [gpsAccuracyM, setGpsAccuracyM] = useState<number | null>(null)
+  const [gpsError, setGpsError] = useState('')
   const [found, setFound] = useState('')
+  const [locationAttribution, setLocationAttribution] = useState('')
   const [stage, setStage] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [locationAccepted, setLocationAccepted] = useState(false)
   const [evidenceFiles, setEvidenceFiles] = useState<File[]>([])
+  const [uploadStatus, setUploadStatus] = useState<'idle' | 'uploading' | 'uploaded' | 'error'>('idle')
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [pendingSubmittedGrievance, setPendingSubmittedGrievance] =
+    useState<SubmittedGrievanceReceipt | null>(null)
   const [imageAnalysis, setImageAnalysis] = useState<IntakeImageAnalysisResponse | null>(null)
   const [analyzingImages, setAnalyzingImages] = useState(false)
   const [imageError, setImageError] = useState<string | null>(null)
@@ -305,12 +328,32 @@ export function CitizenAssistant({
   const draftJob = useRef<Promise<IntakeDraft> | null>(null)
   const draftTextRef = useRef('')
   const lookup = useRef(0)
+  const placeRef = useRef<(lat: number, lon: number) => Promise<void>>(async () => {})
   const flying = useRef(false)
   const topRef = useRef<HTMLDivElement>(null)
   const detailsRef = useRef<HTMLElement>(null)
   const fieldRefs = useRef<Record<string, HTMLElement | null>>({})
   const retryingRef = useRef(false)
   const submitInFlightRef = useRef(false)
+
+  const evidencePreviews = useMemo(
+    () =>
+      evidenceFiles.map((file) => ({
+        file,
+        url: typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '',
+      })),
+    [evidenceFiles],
+  )
+
+  useEffect(() => {
+    return () => {
+      if (typeof URL.revokeObjectURL === 'function') {
+        evidencePreviews.forEach((e) => {
+          if (e.url) URL.revokeObjectURL(e.url)
+        })
+      }
+    }
+  }, [evidencePreviews])
 
   const set = (patch: Partial<typeof EMPTY>) => setForm((f) => ({ ...f, ...patch }))
   const setAddr = (field: keyof typeof EMPTY.addr, value: string) => {
@@ -542,43 +585,36 @@ export function CitizenAssistant({
       addr: { ...EMPTY.addr },
     })
     setFound('')
+    setLocationAttribution('')
     setLocationAccepted(false)
     setLocating(true)
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lon}`,
-        { signal: AbortSignal.timeout(8000) },
+      const data = await reverseGeocodeCoordinates(
+        token,
+        lat,
+        lon,
+        AbortSignal.timeout(8000),
       )
-      if (!res.ok) throw new Error('lookup failed')
-      const data = await res.json()
       if (id !== lookup.current) return
-      const a = data.address
-      if (!a) throw new Error('no address')
-
-      const locality =
-        a.suburb ?? a.neighbourhood ?? a.quarter ?? a.residential ?? a.hamlet ?? a.village ?? ''
-      const taluka = a.subdistrict ?? a.county ?? a.state_district ?? ''
-      const street = a.road ?? a.pedestrian ?? a.path ?? a.footway ?? ''
-      const block = a.city_block ?? a.borough ?? a.quarter ?? a.neighbourhood ?? ''
-      const city = a.city ?? a.town ?? a.municipality ?? a.village ?? ''
-      const district = a.state_district ?? a.county ?? ''
+      const { locality, taluka, street, block, city, district } = data
 
       setForm((f) => ({
         ...f,
         locality,
         taluka,
         addr: {
-          place: data.name || a.amenity || a.building || a.office || '',
+          place: data.place,
           street,
           block,
           city,
           district,
-          state: a.state ?? '',
-          pin: a.postcode ?? '',
-          country: a.country ?? '',
+          state: data.state,
+          pin: data.postcode,
+          country: data.country,
         },
       }))
       setFound(data.display_name ?? '')
+      setLocationAttribution(data.attribution || '© OpenStreetMap contributors')
       if (!street || !locality || !taluka) {
         setMsg(
           'Some exact street/area details were unavailable from the map. Please complete them manually below.',
@@ -591,19 +627,56 @@ export function CitizenAssistant({
     }
     if (id === lookup.current) setLocating(false)
   }
+  useEffect(() => {
+    placeRef.current = place
+  })
+
+  function switchToManualLocation(reason?: string) {
+    setSitePresence('manual')
+    setLocationSource('MANUAL')
+    setGpsLat(null)
+    setGpsLon(null)
+    setGpsAccuracyM(null)
+    setFound('')
+    setLocationAttribution('')
+    set({ pin: '' })
+    if (reason) setGpsError(reason)
+  }
 
   function useMyLocation() {
+    setSitePresence('at_site')
+    setGpsError('')
     if (!navigator.geolocation) {
-      setMsg('This browser has no location support. Enter the address manually.')
+      switchToManualLocation(
+        'This browser does not support GPS geolocation. Please enter the location manually.',
+      )
       return
     }
     setMsg('')
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
+        const { latitude, longitude, accuracy } = coords
+        const validCoords =
+          Number.isFinite(latitude) &&
+          Number.isFinite(longitude) &&
+          latitude >= -90 &&
+          latitude <= 90 &&
+          longitude >= -180 &&
+          longitude <= 180
+        if (!validCoords) {
+          setLocating(false)
+          switchToManualLocation('Invalid GPS coordinates received. Please enter the location manually.')
+          return
+        }
+        setLocationSource('GPS_AUTO')
+        setGpsLat(latitude)
+        setGpsLon(longitude)
+        setGpsAccuracyM(Number.isFinite(accuracy) && accuracy > 0 ? Math.round(accuracy * 10) / 10 : null)
+
         const m = map.current
         if (m) {
-          const target: [number, number] = [coords.latitude, coords.longitude]
+          const target: [number, number] = [latitude, longitude]
           if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
             m.setView(target, 17)
           } else {
@@ -612,15 +685,17 @@ export function CitizenAssistant({
             m.flyTo(target, 17, { duration: 4.5 })
           }
         }
-        void place(coords.latitude, coords.longitude)
+        void place(latitude, longitude)
       },
       (err) => {
         setLocating(false)
-        setMsg(
+        const reason =
           err.code === 1
-            ? 'Location permission was denied. Enter the address manually.'
-            : 'Location is unavailable. Tap the map or enter the address manually.',
-        )
+            ? 'Location permission was denied. Please enter the address manually.'
+            : err.code === 3
+              ? 'Location request timed out. You can retry GPS or enter the address manually.'
+              : 'Location is currently unavailable. You can retry GPS or enter the address manually.'
+        switchToManualLocation(reason)
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
     )
@@ -632,7 +707,7 @@ export function CitizenAssistant({
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '© OpenStreetMap contributors',
     }).addTo(m)
-    m.on('click', (e) => void place(e.latlng.lat, e.latlng.lng))
+    m.on('click', (e) => void placeRef.current(e.latlng.lat, e.latlng.lng))
     m.on('zoom', () => {
       const z = m.getZoom()
       setStage(z < 4 ? 'World' : z < 7 ? 'Country' : z < 10 ? 'State' : z < 14 ? 'City' : 'Street')
@@ -655,7 +730,7 @@ export function CitizenAssistant({
     })
     dot.on('dragend', () => {
       const p = dot.getLatLng()
-      void place(p.lat, p.lng)
+      void placeRef.current(p.lat, p.lng)
     })
     const drop = () => {
       flying.current = false
@@ -726,6 +801,80 @@ export function CitizenAssistant({
     }
     return draftJob.current!
   }
+
+  const runAutoTriageFill = async (force = false) => {
+    const trimmed = form.text.trim()
+    if (trimmed.length < 15) {
+      if (force) {
+        focusFirstError({ text: 'Please describe the problem in at least 15 characters.' })
+      }
+      return
+    }
+    if (!force && lastTriagedTextRef.current === trimmed) return
+    const runId = ++triageRunRef.current
+    lastTriagedTextRef.current = trimmed
+    setTriageBusy(true)
+    setErrors((prev) => ({ ...prev, text: '' }))
+    try {
+      const res = await autoTriageComplaint(token, trimmed, lang)
+      if (runId !== triageRunRef.current) return
+      setAutoTriage(res)
+      if (res.auto_filled && res.category_id && res.title) {
+        setManualOverride(false)
+        setSuggested(res.category_id)
+        setForm((f) => ({
+          ...f,
+          title: res.title ?? f.title,
+          category: res.category_id ?? f.category,
+        }))
+        setMsg(
+          `AI prepared your complaint (${Math.round(res.confidence * 100)}% confidence). Review and continue, or click Edit.`,
+        )
+      } else {
+        setManualOverride(true)
+        setMsg(
+          'AI could not confidently classify this complaint. Please choose a category and short title manually.',
+        )
+      }
+    } catch {
+      if (runId !== triageRunRef.current) return
+      setAutoTriage({
+        auto_filled: false,
+        title: null,
+        category_id: null,
+        category: null,
+        subcategory: null,
+        department_code: null,
+        department_name: null,
+        priority: null,
+        confidence: 0,
+        needs_manual_input: true,
+        fallback_reason: 'request_failed',
+      })
+      setManualOverride(true)
+      setMsg('Auto-fill is temporarily unavailable. Please choose a category and short title manually.')
+    } finally {
+      if (runId === triageRunRef.current) {
+        setTriageBusy(false)
+      }
+    }
+  }
+
+  useEffect(() => {
+    const trimmed = form.text.trim()
+    if (step !== 1 || manualOverride || trimmed.length < 15) return
+    if (lastTriagedTextRef.current === trimmed) return
+    const runRef = triageRunRef
+    const timer = window.setTimeout(() => {
+      void runAutoTriageFill(false)
+    }, 800)
+    return () => {
+      window.clearTimeout(timer)
+      runRef.current++
+      setTriageBusy(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.text, step, manualOverride])
 
   function handleStep1Continue() {
     const errs: Record<string, string> = {}
@@ -802,13 +951,92 @@ export function CitizenAssistant({
   const danger =
     form.answers.risk === 'Yes' ||
     /live wire|electric shock|fire|gas leak|collapse|करंट|आग/i.test(form.text)
-  const custom = form.category === '__custom__' && form.customCategory.trim().length >= 3
-  const ready =
-    (Boolean(cat) || custom) &&
-    form.title.trim().length >= 5 &&
-    Boolean(form.taluka.trim()) &&
-    Boolean(form.locality.trim()) &&
-    agreed
+  const custom =
+    form.category === '__custom__' &&
+    form.customCategory.trim().length >= 3 &&
+    Boolean(draft?.candidate_category_id)
+  const hasAiMappedCategory = Boolean(
+    autoTriage?.auto_filled &&
+      autoTriage.category_id &&
+      form.category === autoTriage.category_id,
+  )
+  const blockingIssues: string[] = []
+  if (form.text.trim().length < 15) {
+    blockingIssues.push('Describe the problem in at least 15 characters (Step 1).')
+  }
+  if (!(Boolean(cat) || hasAiMappedCategory || custom)) {
+    blockingIssues.push(
+      form.category === '__custom__'
+        ? 'Select a listed department category (Step 1) because no server category is mapped yet.'
+        : 'Select a category or enter a custom category of at least 3 characters (Step 1).',
+    )
+  }
+  if (form.title.trim().length < 5) {
+    blockingIssues.push('Enter a short title of at least 5 characters (Step 1).')
+  }
+  if (!form.addr.street.trim()) {
+    blockingIssues.push('Enter the street or road name (Step 2).')
+  }
+  if (!form.locality.trim()) {
+    blockingIssues.push('Enter the area or locality (Step 2).')
+  }
+  if (!form.taluka.trim()) {
+    blockingIssues.push('Enter the taluka or tehsil (Step 2).')
+  }
+  if (uploadStatus === 'uploading') {
+    blockingIssues.push('Wait for the current photo upload to finish.')
+  }
+  if (!agreed) {
+    blockingIssues.push('Tick the confirmation checkbox above before submitting.')
+  }
+
+  const nonBlockingWarnings: string[] = []
+  if (autoTriage && (autoTriage.needs_manual_input || autoTriage.confidence < 0.7)) {
+    nonBlockingWarnings.push(
+      'AI category suggestion had low confidence; please double-check your selected category. You can still submit.',
+    )
+  }
+  if (imageAnalysis?.items.some((it) => it.classification === 'LIKELY_AI_GENERATED' || it.provenance_risk === 'HIGH')) {
+    nonBlockingWarnings.push(
+      'One or more attached photos were flagged as potentially AI-generated or high provenance risk. Submission is still allowed; an officer will review the evidence.',
+    )
+  } else if (imageAnalysis?.items.some((it) => it.classification === 'UNCERTAIN' || it.provenance_risk === 'MEDIUM')) {
+    nonBlockingWarnings.push(
+      'Image authenticity could not be verified conclusively (e.g. missing camera metadata). Submission is still allowed; an officer will review the evidence.',
+    )
+  }
+
+  const ready = blockingIssues.length === 0
+
+  async function uploadEvidenceForGrievance(receipt: SubmittedGrievanceReceipt): Promise<boolean> {
+    if (evidenceFiles.length === 0) return true
+    setUploadStatus('uploading')
+    setUploadError(null)
+    try {
+      await uploadCitizenEvidence(token, receipt.grievance_id, evidenceFiles)
+      setUploadStatus('uploaded')
+      return true
+    } catch (err) {
+      setUploadStatus('error')
+      setUploadError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to upload incident photos. You can retry or continue without photos.',
+      )
+      setPendingSubmittedGrievance(receipt)
+      return false
+    }
+  }
+
+  function finishSubmittedGrievance(receipt: SubmittedGrievanceReceipt) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* ignore */
+    }
+    setPendingSubmittedGrievance(null)
+    onSubmitted(receipt)
+  }
 
   async function submit() {
     if (busy || !ready || submitInFlightRef.current) return
@@ -816,6 +1044,12 @@ export function CitizenAssistant({
     setBusy(true)
     let confirmKey = idempotencyKey
     try {
+      if (pendingSubmittedGrievance) {
+        const ok = await uploadEvidenceForGrievance(pendingSubmittedGrievance)
+        if (ok) finishSubmittedGrievance(pendingSubmittedGrievance)
+        setBusy(false)
+        return
+      }
       const current =
         draft ??
         (await Promise.race([
@@ -831,10 +1065,15 @@ export function CitizenAssistant({
       setSavedDraftId(current.draft_id)
       // Fallback ids ('road', 'water'...) are not server ids: match the real one by name.
       let categoryId: string | undefined
-      if (cat) {
+      if (cat || hasAiMappedCategory) {
         const live = await fetchCategories(token)
-        categoryId = live.find((c) => c.category.toLowerCase() === cat.category.toLowerCase())?.category_id
+        if (cat) {
+          categoryId = live.find((c) => c.category.toLowerCase() === cat.category.toLowerCase())?.category_id
+        }
         if (live.some((c) => c.category_id === form.category)) categoryId = form.category
+        if (!categoryId && live.length === 0 && hasAiMappedCategory && autoTriage?.category_id) {
+          categoryId = autoTriage.category_id
+        }
         if (!categoryId) throw new Error('This category is not available on the server right now. Your draft is safe.')
       }
       const patched = await patchIntakeDraft(token, current.draft_id, {
@@ -845,7 +1084,16 @@ export function CitizenAssistant({
         broad_location_taluka: form.taluka.trim(),
         broad_location_locality: form.locality.trim(),
       })
-
+      const effectiveSource: 'GPS_AUTO' | 'MANUAL' =
+        locationSource === 'GPS_AUTO' && gpsLat !== null && gpsLon !== null ? 'GPS_AUTO' : 'MANUAL'
+      const location = {
+        location_source: effectiveSource,
+        latitude: effectiveSource === 'GPS_AUTO' ? gpsLat : null,
+        longitude: effectiveSource === 'GPS_AUTO' ? gpsLon : null,
+        location_accuracy_m: effectiveSource === 'GPS_AUTO' ? gpsAccuracyM : null,
+        location_address: addressParts.join(', ') || `${form.locality.trim()}, ${form.taluka.trim()}`,
+        reverse_geocoded_address: found || null,
+      }
       confirmKey = idempotencyKey || `cz-chat-${patched.draft_id}`
       const nowIso = new Date().toISOString()
       const queued: PendingSubmissionItem = {
@@ -868,27 +1116,9 @@ export function CitizenAssistant({
       await putPendingSubmission(queued)
       setPendingOutbox((prev) => [queued, ...prev.filter((p) => p.idempotencyKey !== confirmKey)])
 
+      let res: Awaited<ReturnType<typeof confirmIntakeDraft>>
       try {
-        const res = await confirmIntakeDraft(token, patched.draft_id, confirmKey)
-        await removePendingSubmission(confirmKey)
-        await clearLocalDraft(userEmail)
-        setPendingOutbox((prev) => prev.filter((p) => p.idempotencyKey !== confirmKey))
-        if (evidenceFiles.length > 0) {
-          await uploadCitizenEvidence(token, res.grievance.grievance_id, evidenceFiles).catch(
-            () => undefined,
-          )
-        }
-        try {
-          localStorage.removeItem(key)
-        } catch {
-          /* ignore */
-        }
-        if (res.is_idempotent_replay) {
-          setMsg(
-            `Already received! Returning existing grievance ${res.grievance.grievance_id} (no duplicate created).`,
-          )
-        }
-        onSubmitted(res.grievance)
+        res = await confirmIntakeDraft(token, patched.draft_id, confirmKey, location)
       } catch (confirmErr) {
         const classified = classifySubmissionError(confirmErr)
         const updated: PendingSubmissionItem = {
@@ -900,7 +1130,19 @@ export function CitizenAssistant({
         await putPendingSubmission(updated)
         setPendingOutbox((prev) => [updated, ...prev.filter((p) => p.idempotencyKey !== confirmKey)])
         setMsg(classified.message)
+        return
       }
+      await removePendingSubmission(confirmKey)
+      await clearLocalDraft(userEmail)
+      setPendingOutbox((prev) => prev.filter((p) => p.idempotencyKey !== confirmKey))
+      if (res.is_idempotent_replay) {
+        setMsg(
+          `Already received! Returning existing grievance ${res.grievance.grievance_id} (no duplicate created).`,
+        )
+      }
+      const uploadedOk = await uploadEvidenceForGrievance(res.grievance)
+      if (!uploadedOk) return
+      finishSubmittedGrievance(res.grievance)
     } catch (err) {
       if (isLikelyNetworkError(err)) {
         setMsg('You appear to be offline. Your draft is safely saved on this device — reconnect and try Submit again.')
@@ -1053,6 +1295,21 @@ export function CitizenAssistant({
               </span>
             )}
             <div className="ai-bar-actions">
+              {triageBusy && (
+                <span className="ai-meta" role="status" aria-live="polite">
+                  Analyzing complaint…
+                </span>
+              )}
+              {!triageBusy && autoTriage && !autoTriage.auto_filled && (
+                <button
+                  type="button"
+                  className="db-tab"
+                  disabled={busy || form.text.trim().length < 15}
+                  onClick={() => void runAutoTriageFill(true)}
+                >
+                  Retry AI auto-fill
+                </button>
+              )}
               <button
                 type="button"
                 className="db-tab"
@@ -1117,7 +1374,35 @@ export function CitizenAssistant({
             </section>
           )}
 
-          {/* Category & Short Title separated on their own full-width lines */}
+          {/* AI Summary Card when confident auto-triage succeeded; manual fields on fallback or Edit */}
+          {autoTriage?.auto_filled && !manualOverride ? (
+            <section className="ai-subcard" role="region" aria-label="AI Triage Summary">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+                <h2 style={{ margin: 0 }}>AI Summary Card</h2>
+                <button
+                  type="button"
+                  className="db-tab"
+                  onClick={() => setManualOverride(true)}
+                >
+                  Edit
+                </button>
+              </div>
+              <div style={{ display: 'grid', gap: '0.45rem', marginTop: '0.75rem', fontSize: '0.92rem' }}>
+                <div><strong>Title:</strong> {form.title || autoTriage.title}</div>
+                <div>
+                  <strong>Category:</strong> {autoTriage.category}
+                  {autoTriage.subcategory ? ` — ${autoTriage.subcategory}` : ''}
+                </div>
+                <div>
+                  <strong>Department:</strong> {autoTriage.department_name} ({autoTriage.department_code})
+                </div>
+                <div>
+                  <strong>Priority:</strong> {autoTriage.priority} ·{' '}
+                  <strong>Confidence:</strong> {Math.round(autoTriage.confidence * 100)}%
+                </div>
+              </div>
+            </section>
+          ) : (
           <section className="ai-subcard">
             <div className="ai-stack">
               <label>
@@ -1181,6 +1466,7 @@ export function CitizenAssistant({
               </label>
             </div>
           </section>
+          )}
 
           <section className="ai-subcard">
             <h2>Quick issue flags</h2>
@@ -1267,14 +1553,34 @@ export function CitizenAssistant({
                     const picked = Array.from(e.target.files ?? [])
                     e.target.value = ''
                     if (picked.length === 0) return
-                    const merged = [...evidenceFiles, ...picked]
-                    const capped = merged.slice(0, 5)
-                    setImageError(
-                      merged.length > 5
-                        ? 'Up to 5 photos can be attached per grievance; extra files were skipped.'
-                        : null,
-                    )
+                    const rejectedReasons: string[] = []
+                    const validPicked = picked.filter((f) => {
+                      if (!ALLOWED_EVIDENCE_TYPES.has(f.type.toLowerCase())) {
+                        rejectedReasons.push(`${f.name}: only JPEG, PNG, or WebP images are allowed.`)
+                        return false
+                      }
+                      if (f.size <= 0) {
+                        rejectedReasons.push(`${f.name}: empty files cannot be uploaded.`)
+                        return false
+                      }
+                      if (f.size > MAX_EVIDENCE_BYTES) {
+                        rejectedReasons.push(`${f.name}: exceeds the 5 MB limit.`)
+                        return false
+                      }
+                      return true
+                    })
+                    const merged = [...evidenceFiles, ...validPicked]
+                    const capped = merged.slice(0, MAX_EVIDENCE_FILES)
+                    if (merged.length > MAX_EVIDENCE_FILES) {
+                      rejectedReasons.push(
+                        'Up to 5 photos can be attached per grievance; extra files were skipped.',
+                      )
+                    }
+                    setImageError(rejectedReasons.length > 0 ? rejectedReasons.join(' ') : null)
+                    if (validPicked.length === 0) return
                     setEvidenceFiles(capped)
+                    setUploadStatus('idle')
+                    setUploadError(null)
                     setAnalyzingImages(true)
                     void analyzeIntakeImages(
                       token,
@@ -1306,39 +1612,59 @@ export function CitizenAssistant({
             )}
 
             {evidenceFiles.length > 0 && (
-              <ul className="ai-evidence-list">
-                {evidenceFiles.map((file, idx) => (
-                  <li key={`${file.name}-${file.size}-${idx}`} className="ai-evidence-item">
-                    <span>
-                      <strong>{file.name}</strong> ({Math.max(1, Math.round(file.size / 1024))} KB)
-                    </span>
-                    <button
-                      type="button"
-                      className="ai-link-btn"
-                      aria-label={`Remove ${file.name}`}
-                      onClick={() => {
-                        const next = evidenceFiles.filter((_, i) => i !== idx)
-                        setEvidenceFiles(next)
-                        setImageError(null)
-                        if (next.length === 0) {
-                          setImageAnalysis(null)
-                          return
-                        }
-                        setAnalyzingImages(true)
-                        void analyzeIntakeImages(
-                          token,
-                          next,
-                          form.text.trim() || form.title.trim() || undefined,
-                        )
-                          .then((res) => setImageAnalysis(res))
-                          .catch(() => undefined)
-                          .finally(() => setAnalyzingImages(false))
-                      }}
-                    >
-                      Remove
-                    </button>
-                  </li>
-                ))}
+              <ul className="ai-evidence-list" aria-label="Selected evidence photos">
+                {evidenceFiles.map((file, idx) => {
+                  const previewUrl = evidencePreviews[idx]?.url
+                  return (
+                    <li key={`${file.name}-${file.size}-${idx}`} className="ai-evidence-item">
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                        {previewUrl && (
+                          <img
+                            src={previewUrl}
+                            alt={`Preview of ${file.name}`}
+                            style={{
+                              width: 52,
+                              height: 52,
+                              objectFit: 'cover',
+                              borderRadius: 6,
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
+                        <span>
+                          <strong>{file.name}</strong> ({Math.max(1, Math.round(file.size / 1024))} KB)
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="ai-link-btn"
+                        aria-label={`Remove ${file.name}`}
+                        onClick={() => {
+                          const next = evidenceFiles.filter((_, i) => i !== idx)
+                          setEvidenceFiles(next)
+                          setImageError(null)
+                          setUploadStatus('idle')
+                          setUploadError(null)
+                          if (next.length === 0) {
+                            setImageAnalysis(null)
+                            return
+                          }
+                          setAnalyzingImages(true)
+                          void analyzeIntakeImages(
+                            token,
+                            next,
+                            form.text.trim() || form.title.trim() || undefined,
+                          )
+                            .then((res) => setImageAnalysis(res))
+                            .catch(() => undefined)
+                            .finally(() => setAnalyzingImages(false))
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             )}
 
@@ -1392,17 +1718,80 @@ export function CitizenAssistant({
       {/* ==================== STEP 2 ==================== */}
       {step === 2 && (
         <div className="ai-step-card">
+          <section className="ai-subcard" role="region" aria-label="Incident location consent">
+            <h2>{t.where}</h2>
+            <p className="ai-meta" style={{ fontWeight: 600 }}>
+              Are you currently at the location where this incident happened?
+            </p>
+            <div className="ai-chip-row" style={{ marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                className={sitePresence === 'at_site' ? 'ai-go' : 'db-tab'}
+                disabled={locating}
+                onClick={useMyLocation}
+              >
+                {locating ? 'Acquiring GPS location…' : "Yes, I'm at the location"}
+              </button>
+              <button
+                type="button"
+                className={sitePresence === 'manual' ? 'ai-go' : 'db-tab'}
+                disabled={locating}
+                onClick={() => switchToManualLocation()}
+              >
+                No, I&apos;m somewhere else
+              </button>
+            </div>
+            {gpsError && (
+              <div style={{ marginTop: '0.65rem' }}>
+                <p className="ai-field-error" role="alert">{gpsError}</p>
+                <button
+                  type="button"
+                  className="db-tab"
+                  style={{ marginTop: '0.35rem' }}
+                  disabled={locating}
+                  onClick={useMyLocation}
+                >
+                  Retry GPS
+                </button>
+              </div>
+            )}
+            {locationSource === 'GPS_AUTO' && gpsLat !== null && gpsLon !== null && (
+              <div className="loc-detected-card" role="region" aria-label="GPS coordinates captured" style={{ marginTop: '0.75rem' }}>
+                <div className="loc-detected-head">
+                  <strong>GPS location captured ({locationSource})</strong>
+                  <span className="ai-meta">
+                    {gpsLat.toFixed(5)}, {gpsLon.toFixed(5)}
+                    {gpsAccuracyM !== null ? ` (±${gpsAccuracyM} m)` : ''}
+                  </span>
+                </div>
+                {found && (
+                  <>
+                    <p className="loc-detected-full">{found}</p>
+                    <p className="ai-meta">
+                      Address data {locationAttribution || '© OpenStreetMap contributors'}
+                    </p>
+                  </>
+                )}
+                <div className="ai-chip-row" style={{ marginTop: '0.5rem' }}>
+                  <button type="button" className="db-tab" disabled={locating} onClick={useMyLocation}>
+                    Retry GPS
+                  </button>
+                  <button type="button" className="db-tab" onClick={() => switchToManualLocation()}>
+                    Enter manually instead
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
           <section className="ai-subcard">
             <div className="ai-card-head">
               <div>
-                <h2>{t.where}</h2>
+                <h2>Pin on Map</h2>
                 <p className="ai-meta">
-                  Pin the exact spot on the map, drag the pin to your gate, or use device GPS.
+                  Optionally adjust the pin on the map if needed.
                 </p>
               </div>
-              <button type="button" className="ai-go" disabled={locating} onClick={useMyLocation}>
-                {locating ? 'Finding your location…' : 'Use My Location'}
-              </button>
             </div>
 
             <div className="ai-map-wrap">
@@ -1606,7 +1995,13 @@ export function CitizenAssistant({
                 <dt>Title</dt>
                 <dd>{form.title || '—'}</dd>
                 <dt>Category</dt>
-                <dd>{cat ? `${cat.category}: ${cat.subcategory}` : 'Not selected'}</dd>
+                <dd>
+                  {cat
+                    ? `${cat.category}: ${cat.subcategory}`
+                    : hasAiMappedCategory && autoTriage?.category
+                      ? `${autoTriage.category}${autoTriage.subcategory ? `: ${autoTriage.subcategory}` : ''}`
+                      : 'Not selected'}
+                </dd>
                 {form.customCategory.trim() && (
                   <>
                     <dt>Custom type</dt>
@@ -1614,7 +2009,11 @@ export function CitizenAssistant({
                   </>
                 )}
                 <dt>Department</dt>
-                <dd>{cat?.responsible_department ?? 'To be assigned'}</dd>
+                <dd>
+                  {cat?.responsible_department ??
+                    (hasAiMappedCategory ? autoTriage?.department_name : null) ??
+                    'To be assigned'}
+                </dd>
                 <dt>Description</dt>
                 <dd className="ai-pre">{form.text.trim()}</dd>
                 <dt>Evidence photos</dt>
@@ -1689,11 +2088,28 @@ export function CitizenAssistant({
             </div>
           </div>
 
-          {!ready && (
-            <p className="ai-warn">
-              Before submitting, ensure a Category, Short title (5+ chars), Area/Locality, Taluka,
-              and the confirmation checkbox are completed.
-            </p>
+          {blockingIssues.length > 0 && (
+            <div className="ai-subcard" role="alert" aria-live="polite">
+              <p className="ai-field-error" style={{ margin: 0 }}>
+                <strong>Complete required items before submitting:</strong>
+              </p>
+              <ul className="ai-meta" style={{ margin: '0.35rem 0 0', paddingLeft: '1.2rem' }}>
+                {blockingIssues.map((issue) => (
+                  <li key={issue}>{issue}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {nonBlockingWarnings.length > 0 && (
+            <div className="ai-warn" role="status" aria-live="polite">
+              <strong>Advisory notice (does not block submission):</strong>
+              <ul style={{ margin: '0.35rem 0 0', paddingLeft: '1.2rem' }}>
+                {nonBlockingWarnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
           )}
 
           <label className="ai-check">
@@ -1709,6 +2125,36 @@ export function CitizenAssistant({
             <p className="ai-note" role="alert" style={{ marginBottom: '0.75rem' }}>
               {msg} {saved && `Draft saved at ${saved}.`}
             </p>
+          )}
+          {uploadStatus === 'uploading' && (
+            <p className="ai-meta" role="status">
+              Uploading incident photos ({evidenceFiles.length})…
+            </p>
+          )}
+          {uploadStatus === 'error' && uploadError && (
+            <div className="ai-subcard" role="alert">
+              <p className="ai-field-error">{uploadError}</p>
+              {pendingSubmittedGrievance && (
+                <div className="ai-chip-row" style={{ marginTop: '0.5rem' }}>
+                  <button
+                    type="button"
+                    className="ai-go"
+                    disabled={busy}
+                    onClick={() => void submit()}
+                  >
+                    Retry photo upload
+                  </button>
+                  <button
+                    type="button"
+                    className="db-tab"
+                    disabled={busy}
+                    onClick={() => finishSubmittedGrievance(pendingSubmittedGrievance)}
+                  >
+                    Continue without photos
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Final Confirm & Submit Button */}

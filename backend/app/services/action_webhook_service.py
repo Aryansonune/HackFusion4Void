@@ -22,7 +22,7 @@ from app.ai.sla_audit import (
 from app.ai.sla_engine import (
     SLA_RISK_SEVERITY_ORDER,
     SlaRiskLevel,
-    calculate_sla_status,
+    calculate_grievance_sla_status,
 )
 from app.core.correlation import get_correlation_id
 from app.db.types import utc_now
@@ -181,10 +181,9 @@ def list_sla_alerts(
 
     for g in grievances:
         try:
-            assessment = calculate_sla_status(
-                created_at=g.created_at,
-                sla_due_at=g.sla_due_at,
-                policy_sla_days=g.policy_sla_days,
+            assessment = calculate_grievance_sla_status(
+                db,
+                g,
                 now_utc=current_utc,
             )
         except ValueError:
@@ -284,10 +283,9 @@ def dispatch_mock_sla_escalation(
                 )
 
             try:
-                assessment = calculate_sla_status(
-                    created_at=grievance.created_at,
-                    sla_due_at=grievance.sla_due_at,
-                    policy_sla_days=grievance.policy_sla_days,
+                assessment = calculate_grievance_sla_status(
+                    db,
+                    grievance,
                     now_utc=current_utc,
                 )
             except ValueError as exc:
@@ -328,6 +326,23 @@ def dispatch_mock_sla_escalation(
             )
             db.add(escalation)
             db.flush()
+
+            if assessment.remaining_hours < 0.0:
+                from app.services.escalation_timer_service import (
+                    EscalationTriggerType,
+                    advance_escalation_level,
+                )
+
+                advance_escalation_level(
+                    db,
+                    grievance_id=grievance.grievance_id,
+                    trigger_type=EscalationTriggerType.SLA_MISSED,
+                    trigger_id=f"sla-missed:{escalation.escalation_id}",
+                    actor_user_id=None,
+                    actor_type=AuditActorType.SYSTEM,
+                    now_utc=current_utc,
+                    commit=False,
+                )
 
             add_success_audit(
                 db,

@@ -931,6 +931,7 @@ def _build_confirmed_grievance_payload(
     draft: IntakeDraft,
     *,
     confirm_submission: bool,
+    location_payload: IntakeConfirmSubmitRequest | None = None,
 ) -> GrievanceCreateRequest:
     """Validate draft completeness and construct the immutable Phase 3 submission payload."""
     resolved_language_code = draft.citizen_confirmed_language or (
@@ -966,6 +967,14 @@ def _build_confirmed_grievance_payload(
         input_language=GrievanceLanguage(resolved_language_code),
         broad_location_taluka=draft.broad_location_taluka,  # type: ignore[arg-type]
         broad_location_locality=draft.broad_location_locality,  # type: ignore[arg-type]
+        location_source=location_payload.location_source if location_payload else None,
+        latitude=location_payload.latitude if location_payload else None,
+        longitude=location_payload.longitude if location_payload else None,
+        location_accuracy_m=location_payload.location_accuracy_m if location_payload else None,
+        location_address=location_payload.location_address if location_payload else None,
+        reverse_geocoded_address=(
+            location_payload.reverse_geocoded_address if location_payload else None
+        ),
         confirm_submission=confirm_submission,
     )
 
@@ -1029,6 +1038,7 @@ def confirm_and_submit_intake_draft(
             create_payload = _build_confirmed_grievance_payload(
                 draft,
                 confirm_submission=payload.confirm_submission,
+                location_payload=payload,
             )
             submitted_language = create_payload.input_language.value
             request_hash = compute_grievance_request_hash(create_payload)
