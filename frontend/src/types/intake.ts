@@ -243,6 +243,10 @@ export interface IntakeImageAnalysisItem {
   confidence: number
   provenance_signals: string[]
   advisory_note: string
+  classification?: 'REAL' | 'UNCERTAIN' | 'LIKELY_AI_GENERATED'
+  ai_confidence?: number
+  human_review_required?: boolean
+  reason_codes?: string[]
 }
 
 export interface IntakeImageAnalysisResponse {
@@ -259,7 +263,23 @@ export interface CitizenEvidenceUploadResponse {
     file_name: string
     content_type: string
     file_size_bytes: number
+    sha256?: string
+    created_at?: string
     authenticity_status: string
     provenance_risk: string
   }[]
+}
+
+export interface AutoTriageResponse {
+  auto_filled: boolean
+  title: string | null
+  category_id: string | null
+  category: string | null
+  subcategory: string | null
+  department_code: string | null
+  department_name: string | null
+  priority: string | null
+  confidence: number
+  needs_manual_input: boolean
+  fallback_reason: string | null
 }
